@@ -94,8 +94,20 @@ class BridgeClient:
 
     # ---------------- binary helpers ----------------
     @staticmethod
-    def pack_shot(max_width, quality):
-        return struct.pack("<BBB", 0x01, max(0, min(255, max_width // 8)), max(0, min(255, quality)))
+    def pack_shot(max_width, quality, since_seq=None):
+        b = struct.pack("<BBB", 0x01, max(0, min(255, max_width // 8)), max(0, min(255, quality)))
+        if since_seq is not None:
+            # Server answers 0x83 UNCHANGED (5 bytes) if its newest frame is still since_seq.
+            b += struct.pack("<I", since_seq & 0xFFFFFFFF)
+        return b
+
+    @staticmethod
+    def unpack_unchanged(data):
+        if isinstance(data, str):
+            data = data.encode("latin-1")
+        if len(data) < 5 or data[0] != 0x83:
+            return None
+        return {"seq": struct.unpack("<I", data[1:5])[0]}
 
     @staticmethod
     def pack_ping(seq):
@@ -197,11 +209,27 @@ def cmd_heartbeat(c, args):
 
 
 def cmd_shot(c, args):
-    data = c.http("GET", "/capture/frame", params={"max_width": args.max_width, "quality": args.quality}, raw=True)
-    out = args.out or "frame.jpg"
+    if c.session is None:
+        _die("the 'requests' package is required for HTTP (pip install requests)")
+    params = {"max_width": args.max_width, "quality": args.quality, "format": args.format}
+    if args.region:
+        params["region"] = args.region
+    if args.since_seq is not None:
+        params["since_seq"] = args.since_seq
+    r = c.session.get(c.base + "/capture/frame", headers={"X-Bridge-Token": c.token},
+                      params=params, timeout=c.timeout)
+    seq = r.headers.get("X-Frame-Seq")
+    if r.status_code == 304:
+        print(json.dumps({"ok": True, "unchanged": True, "seq": int(seq) if seq else None}))
+        return
+    r.raise_for_status()
+    out = args.out or ("frame.png" if args.format == "png" else "frame.jpg")
     with open(out, "wb") as f:
-        f.write(data)
-    print(json.dumps({"ok": True, "saved": out, "bytes": len(data)}))
+        f.write(r.content)
+    print(json.dumps({"ok": True, "saved": out, "bytes": len(r.content),
+                      "seq": int(seq) if seq else None,
+                      "source": r.headers.get("X-Capture-Source"),
+                      "age_ms": r.headers.get("X-Frame-Age-Ms")}))
 
 
 def cmd_pixel(c, args):
@@ -409,7 +437,10 @@ def build_parser():
     sp.add_argument("--ttl-ms", type=int, default=None)
 
     sp = sub.add_parser("shot")
-    sp.add_argument("--out"); sp.add_argument("--max-width", type=int, default=720); sp.add_argument("--quality", type=int, default=70)
+    sp.add_argument("--out"); sp.add_argument("--max-width", type=int, default=540); sp.add_argument("--quality", type=int, default=65)
+    sp.add_argument("--region", help="x,y,w,h in screen pixels (crop on the phone)")
+    sp.add_argument("--format", choices=["jpg", "png"], default="jpg")
+    sp.add_argument("--since-seq", type=int, help="skip the download if the newest frame is still this seq")
 
     sp = sub.add_parser("pixel"); sp.add_argument("x", type=float); sp.add_argument("y", type=float)
     sp = sub.add_parser("find-color"); sp.add_argument("color"); sp.add_argument("--tolerance", type=int, default=24)

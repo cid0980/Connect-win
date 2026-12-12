@@ -11,8 +11,8 @@ android {
         applicationId = "com.cid0980.connectwin"
         minSdk = 30
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.7.1"
+        versionCode = 22
+        versionName = "1.8.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
