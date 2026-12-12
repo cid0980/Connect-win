@@ -702,42 +702,59 @@ public abstract class NanoWSD extends NanoHTTPD {
         // ------------------------------------------------------------------------
 
         public void write(OutputStream out) throws IOException {
+            // Build the whole frame (header + payload) in one buffer and hand it to the
+            // socket in a single write. The previous version wrote the header one byte
+            // at a time straight onto the raw socket stream, so every frame left as
+            // several tiny TCP segments; with Nagle on, the payload could sit waiting
+            // for the peer's delayed ACK (up to ~40 ms per message).
+            byte[] payload = getBinaryPayload();
+            this._payloadLength = payload.length;
+            int headerLen = 2;
+            if (this._payloadLength > 0xFFFF) {
+                headerLen += 8;
+            } else if (this._payloadLength > 125) {
+                headerLen += 2;
+            }
+            if (isMasked()) {
+                headerLen += 4;
+            }
+            byte[] buf = new byte[headerLen + this._payloadLength];
+            int i = 0;
             byte header = 0;
             if (this.fin) {
                 header |= 0x80;
             }
             header |= this.opCode.getValue() & 0x0F;
-            out.write(header);
-
-            this._payloadLength = getBinaryPayload().length;
+            buf[i++] = header;
+            int maskBit = isMasked() ? 0x80 : 0;
             if (this._payloadLength <= 125) {
-                out.write(isMasked() ? 0x80 | (byte) this._payloadLength : (byte) this._payloadLength);
+                buf[i++] = (byte) (maskBit | this._payloadLength);
             } else if (this._payloadLength <= 0xFFFF) {
-                out.write(isMasked() ? 0xFE : 126);
-                out.write(this._payloadLength >>> 8);
-                out.write(this._payloadLength);
+                buf[i++] = (byte) (maskBit | 126);
+                buf[i++] = (byte) (this._payloadLength >>> 8);
+                buf[i++] = (byte) this._payloadLength;
             } else {
-                out.write(isMasked() ? 0xFF : 127);
-                out.write(this._payloadLength >>> 56 & 0); // integer only
-                                                           // contains
-                // 31 bit
-                out.write(this._payloadLength >>> 48 & 0);
-                out.write(this._payloadLength >>> 40 & 0);
-                out.write(this._payloadLength >>> 32 & 0);
-                out.write(this._payloadLength >>> 24);
-                out.write(this._payloadLength >>> 16);
-                out.write(this._payloadLength >>> 8);
-                out.write(this._payloadLength);
+                buf[i++] = (byte) (maskBit | 127);
+                // 64-bit length; Java arrays cap payloads at 31 bits.
+                buf[i++] = 0;
+                buf[i++] = 0;
+                buf[i++] = 0;
+                buf[i++] = 0;
+                buf[i++] = (byte) (this._payloadLength >>> 24);
+                buf[i++] = (byte) (this._payloadLength >>> 16);
+                buf[i++] = (byte) (this._payloadLength >>> 8);
+                buf[i++] = (byte) this._payloadLength;
             }
-
             if (isMasked()) {
-                out.write(this.maskingKey);
-                for (int i = 0; i < this._payloadLength; i++) {
-                    out.write(getBinaryPayload()[i] ^ this.maskingKey[i % 4]);
+                System.arraycopy(this.maskingKey, 0, buf, i, 4);
+                i += 4;
+                for (int k = 0; k < this._payloadLength; k++) {
+                    buf[i + k] = (byte) (payload[k] ^ this.maskingKey[k % 4]);
                 }
             } else {
-                out.write(getBinaryPayload());
+                System.arraycopy(payload, 0, buf, i, this._payloadLength);
             }
+            out.write(buf);
             out.flush();
         }
     }

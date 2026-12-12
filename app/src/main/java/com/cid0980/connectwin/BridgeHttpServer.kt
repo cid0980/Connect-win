@@ -23,6 +23,50 @@ class BridgeHttpServer(
     port: Int = BridgeState.HTTP_PORT
 ) : NanoWSD("127.0.0.1", port) {
 
+    // ------------------------------------------------------------------
+    // Transport tuning.
+    //
+    // TCP no-delay: every response leaves as headers + body (and every WebSocket
+    // frame as one write). With Nagle on, the second segment can wait for the
+    // peer's delayed ACK, which costs up to ~40 ms per message even on loopback.
+    //
+    // WebSocket keepalive: NanoHTTPD gives every socket the server's 30 s read
+    // timeout, so a WebSocket the agent did not write to for 30 s was closed (and
+    // its held fingers released) even though the agent was still connected. A
+    // server ping every 10 s makes the client answer with a pong, which counts as
+    // a read and keeps the socket open. Auth is unchanged: only sockets that
+    // passed the token check are ever in [openSockets].
+    // ------------------------------------------------------------------
+    private val openSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<WebSocket>()
+    private val pingExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "cw-ws-ping").apply { isDaemon = true }
+    }
+
+    init {
+        pingExecutor.scheduleWithFixedDelay({
+            for (ws in openSockets) {
+                if (!ws.isOpen) { openSockets.remove(ws); continue }
+                runCatching { ws.ping(PING_PAYLOAD) }
+            }
+        }, WS_PING_INTERVAL_MS, WS_PING_INTERVAL_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    override fun createClientHandler(finalAccept: java.net.Socket, inputStream: java.io.InputStream): ClientHandler {
+        runCatching { finalAccept.tcpNoDelay = true }
+        return super.createClientHandler(finalAccept, inputStream)
+    }
+
+    override fun stop() {
+        pingExecutor.shutdownNow()
+        openSockets.clear()
+        super.stop()
+    }
+
+    private companion object {
+        const val WS_PING_INTERVAL_MS = 10_000L
+        val PING_PAYLOAD = byteArrayOf(0x63, 0x77) // "cw"
+    }
+
     private fun jsonResp(status: Response.IStatus, obj: JSONObject): Response =
         newFixedLengthResponse(status, "application/json; charset=utf-8", obj.toString())
 
@@ -239,14 +283,19 @@ class BridgeHttpServer(
             @Volatile private var streaming = false
             private var streamThread: Thread? = null
 
-            override fun onOpen() { BridgeState.log("WS connected") }
+            override fun onOpen() {
+                openSockets.add(this)
+                BridgeState.log("WS connected")
+            }
             override fun onClose(code: WebSocketFrame.CloseCode, reason: String, initiatedByRemote: Boolean) {
+                openSockets.remove(this)
                 stopStream()
                 runCatching { BridgeAccessibilityService.instance?.touchCancelAll() }
                 BridgeState.log("WS closed")
             }
             override fun onPong(pong: WebSocketFrame) {}
             override fun onException(exception: IOException) {
+                openSockets.remove(this)
                 stopStream()
                 BridgeState.log("WS error: ${exception.javaClass.simpleName}")
             }
