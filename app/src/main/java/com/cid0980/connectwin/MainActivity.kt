@@ -22,6 +22,8 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -393,9 +395,33 @@ class MainActivity : AppCompatActivity() {
         }
         cfgCard.addView(etCustomHost)
 
+        cfgCard.addView(TextView(this).apply {
+            text = "Tunnel protocol (Auto = QUIC, falls back to HTTP/2 if your network blocks it):"
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(10), 0, 0)
+        })
+        val protoLabels = mapOf("auto" to "Auto", "quic" to "QUIC", "http2" to "HTTP/2")
+        val currentProto = BridgeState.getTunnelProtocol(this)
+        val rgProto = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val protoIds = mutableMapOf<Int, String>()
+        BridgeState.TUNNEL_PROTOCOLS.forEach { proto ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = protoLabels[proto] ?: proto
+                setTextColor(Color.parseColor("#CBD5E1"))
+                setPadding(0, 0, dp(12), 0)
+            }
+            protoIds[rb.id] = proto
+            rgProto.addView(rb)
+            if (proto == currentProto) rgProto.check(rb.id)
+        }
+        cfgCard.addView(rgProto)
+
         cfgCard.addView(makeButton("Save Tunnel Config & Reconnect", "#334155", "#F8FAFC") {
             BridgeState.setNamedTunnelToken(this, etNamedToken.text.toString())
             BridgeState.setCustomHostname(this, etCustomHost.text.toString())
+            protoIds[rgProto.checkedRadioButtonId]?.let { BridgeState.setTunnelProtocol(this, it) }
             if (BridgeState.snapshot.value.running) {
                 startService(Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_RESTART_TUNNEL))
             }

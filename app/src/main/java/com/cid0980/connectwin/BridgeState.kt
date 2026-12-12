@@ -121,11 +121,18 @@ object BridgeState {
         prefs(ctx).edit().putString(KEY_CUSTOM_HOSTNAME, value.trim()).apply()
     }
 
-    fun getTunnelProtocol(ctx: Context): String =
-        prefs(ctx).getString(KEY_TUNNEL_PROTOCOL, "http2") ?: "http2"
+    /** cloudflared --protocol values the app offers. "auto" = QUIC first, HTTP/2 if UDP is blocked. */
+    val TUNNEL_PROTOCOLS = listOf("auto", "quic", "http2")
+
+    fun getTunnelProtocol(ctx: Context): String {
+        val v = prefs(ctx).getString(KEY_TUNNEL_PROTOCOL, "auto")?.trim()?.lowercase() ?: "auto"
+        return if (v in TUNNEL_PROTOCOLS) v else "auto"
+    }
 
     fun setTunnelProtocol(ctx: Context, proto: String) {
-        prefs(ctx).edit().putString(KEY_TUNNEL_PROTOCOL, proto).apply()
+        val v = proto.trim().lowercase()
+        require(v in TUNNEL_PROTOCOLS) { "unknown tunnel protocol: $proto" }
+        prefs(ctx).edit().putString(KEY_TUNNEL_PROTOCOL, v).apply()
     }
 
     fun isAutoBoot(ctx: Context): Boolean =

@@ -23,9 +23,22 @@ class TunnelManager(
     private var currentProcess: Process? = null
 
     private val quickUrlRegex = Regex("https://[a-z0-9-]+\\.trycloudflare\\.com")
+    private val edgeProtoRegex = Regex("protocol=([a-z0-9]+)")
+
+    /**
+     * In "auto" mode cloudflared tries QUIC (UDP 7844) and drops to HTTP/2 itself.
+     * Some networks still leave it stuck, so after [AUTO_FALLBACK_AFTER] runs in a row
+     * that never registered an edge connection we pin HTTP/2 for the rest of this
+     * session. An explicit "quic" or "http2" choice is never overridden.
+     */
+    @Volatile
+    private var sessionForceHttp2 = false
+    private var runsWithoutEdge = 0
 
     fun start() {
         stop()
+        sessionForceHttp2 = false
+        runsWithoutEdge = 0
         loopJob = scope.launch(Dispatchers.IO) {
             val caBundle = ensureCaBundle()
             while (isActive) {
@@ -108,7 +121,9 @@ class TunnelManager(
         val bin = resolveBinary()
         val namedToken = BridgeState.getNamedTunnelToken(context)
         val customHost = BridgeState.getCustomHostname(context)
-        val proto = BridgeState.getTunnelProtocol(context)
+        val chosen = BridgeState.getTunnelProtocol(context)
+        val proto = if (chosen == "auto" && sessionForceHttp2) "http2" else chosen
+        val edgeRegistered = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val args = mutableListOf(
             bin.absolutePath,
@@ -145,10 +160,30 @@ class TunnelManager(
 
         val proc = pb.start()
         currentProcess = proc
-        BridgeState.log("cloudflared started (pid-alive=${proc.isAlive}, proto=$proto)")
+        BridgeState.log("cloudflared started (pid-alive=${proc.isAlive}, proto=$proto${if (proto != chosen) " [fallback from $chosen]" else ""})")
+
+        // cloudflared retries forever on its own, so a run that never reaches the edge
+        // would never exit. On auto, stop it after a grace period so the fallback can act.
+        val edgeWatch = if (chosen == "auto" && !sessionForceHttp2) {
+            scope.launch(Dispatchers.IO) {
+                delay(EDGE_GRACE_MS)
+                if (!edgeRegistered.get() && proc.isAlive) {
+                    BridgeState.log("No edge connection after ${EDGE_GRACE_MS / 1000}s on auto; restarting cloudflared")
+                    runCatching { proc.destroy() }
+                }
+            }
+        } else null
 
         proc.inputStream.bufferedReader().useLines { lines ->
             for (line in lines) {
+                if (line.contains("Registered tunnel connection")) {
+                    if (!edgeRegistered.get()) {
+                        val used = edgeProtoRegex.find(line)?.groupValues?.get(1) ?: "?"
+                        BridgeState.log("Edge connection up (protocol=$used)")
+                    }
+                    edgeRegistered.set(true)
+                    runsWithoutEdge = 0
+                }
                 val m = quickUrlRegex.find(line)
                 if (m != null) {
                     val url = m.value
@@ -172,6 +207,19 @@ class TunnelManager(
         }
 
         val rc = proc.waitFor()
+        edgeWatch?.cancel()
         BridgeState.log("cloudflared exited (rc=$rc)")
+        if (!edgeRegistered.get() && chosen == "auto" && !sessionForceHttp2) {
+            runsWithoutEdge++
+            if (runsWithoutEdge >= AUTO_FALLBACK_AFTER) {
+                sessionForceHttp2 = true
+                BridgeState.log("No edge connection in $runsWithoutEdge tries on auto; using http2 until the tunnel is restarted")
+            }
+        }
+    }
+
+    private companion object {
+        const val AUTO_FALLBACK_AFTER = 2
+        const val EDGE_GRACE_MS = 30_000L
     }
 }
