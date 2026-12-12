@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.SystemClock
 import android.util.Base64
 import com.cid0980.connectwin.realtime.BinaryProtocol
+import com.cid0980.connectwin.realtime.FrameMath
 import com.cid0980.connectwin.realtime.ReflexEngine
 import com.cid0980.connectwin.realtime.ScreenCaptureService
 import fi.iki.elonen.NanoHTTPD
@@ -64,6 +65,11 @@ class BridgeHttpServer(
 
     private companion object {
         const val WS_PING_INTERVAL_MS = 10_000L
+        // Smaller default image: 540 px wide JPEG at q65 is roughly half the bytes of
+        // the old 720 px / q72 default, which matters most on a 4G upload. Pass
+        // max_width / quality to get more detail.
+        const val DEFAULT_SHOT_WIDTH = 540
+        const val DEFAULT_SHOT_QUALITY = 65
         val PING_PAYLOAD = byteArrayOf(0x63, 0x77) // "cw"
     }
 
@@ -107,7 +113,11 @@ class BridgeHttpServer(
     // ------------------------------------------------------------------
     private data class FrameResult(
         val bytes: ByteArray, val w: Int, val h: Int,
-        val origW: Int, val origH: Int, val seq: Long, val source: String
+        val origW: Int, val origH: Int, val seq: Long, val source: String,
+        val mime: String = "image/jpeg",
+        /** Physical-pixel region the image covers, or null for the full screen. */
+        val region: IntArray? = null,
+        val key: String = ""
     )
 
     private fun physicalScreen(): Pair<Int, Int> =
@@ -119,13 +129,42 @@ class BridgeHttpServer(
     private var cachedFrameKey: String? = null
     private var cachedFrame: FrameResult? = null
 
-    private fun grabFrame(maxWidth: Int, quality: Int): FrameResult {
+    /** Seq of the frame the fast path would serve right now, or -1 for the slow path. */
+    private fun currentFrameSeq(): Long =
+        if (ScreenCaptureService.isRunning() && ScreenCaptureService.frameStore.seq > 0)
+            ScreenCaptureService.frameStore.seq else -1L
+
+    private fun frameKey(maxWidth: Int, quality: Int, region: IntArray?, png: Boolean): String =
+        "$maxWidth:${quality.coerceIn(10, 95)}:${region?.joinToString("_") ?: "full"}:${if (png) "png" else "jpg"}"
+
+    /**
+     * Encode the current screen.
+     *
+     * Fast path (MediaProjection running): crop/scale/encode straight from the live
+     * frame, ~20-40 ms on-device. Regions and PNG used to force the accessibility
+     * screenshot, which Android limits to one every ~333 ms; now they take the fast
+     * path too. Falls back to the accessibility screenshot only when fast capture is
+     * off. [region] is "x,y,w,h" in physical pixels on both paths.
+     */
+    private fun grabFrame(
+        maxWidth: Int,
+        quality: Int,
+        region: String? = null,
+        format: String = "jpg",
+        fresh: Boolean = false
+    ): FrameResult {
+        val png = format.lowercase() == "png"
+        val reg = FrameMath.parseRegion(region)
+        if (!region.isNullOrBlank() && reg == null) {
+            throw IllegalArgumentException("region must be x,y,w,h in physical pixels")
+        }
+        val q = quality.coerceIn(10, 95)
         if (ScreenCaptureService.isRunning()) {
             val seq = ScreenCaptureService.frameStore.seq
-            val q = quality.coerceIn(10, 95)
-            val key = "$seq:$maxWidth:$q"
+            val key = frameKey(maxWidth, q, reg, png)
+            val cacheKey = "$seq:$key"
             synchronized(frameCacheLock) {
-                if (cachedFrameKey == key) cachedFrame?.let { return it }
+                if (cachedFrameKey == cacheKey) cachedFrame?.let { return it }
             }
             val bmp = ScreenCaptureService.frameStore.copy()
             if (bmp != null) {
@@ -134,29 +173,119 @@ class BridgeHttpServer(
                     val origW = if (pw > 0) pw else bmp.width
                     val origH = if (ph > 0) ph else bmp.height
                     var work = bmp
-                    if (maxWidth in 1 until bmp.width) {
-                        val ratio = maxWidth.toFloat() / bmp.width
-                        val th = (bmp.height * ratio).toInt().coerceAtLeast(1)
-                        val scaled = Bitmap.createScaledBitmap(bmp, maxWidth, th, true)
-                        if (scaled !== bmp) work = scaled
+                    var physRegion: IntArray? = null
+                    if (reg != null) {
+                        val m = FrameMath.mapRegion(reg, origW, origH, bmp.width, bmp.height)
+                        physRegion = FrameMath.clampRegion(reg, origW, origH)
+                        work = Bitmap.createBitmap(bmp, m[0], m[1], m[2], m[3])
+                    }
+                    if (maxWidth in 1 until work.width) {
+                        val ratio = maxWidth.toFloat() / work.width
+                        val th = (work.height * ratio).toInt().coerceAtLeast(1)
+                        val scaled = Bitmap.createScaledBitmap(work, maxWidth, th, true)
+                        if (scaled !== work) {
+                            if (work !== bmp) work.recycle()
+                            work = scaled
+                        }
                     }
                     val out = ByteArrayOutputStream()
-                    work.compress(Bitmap.CompressFormat.JPEG, q, out)
+                    if (png) work.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    else work.compress(Bitmap.CompressFormat.JPEG, q, out)
                     val res = FrameResult(
                         out.toByteArray(), work.width, work.height, origW, origH,
-                        seq, "mediaprojection"
+                        seq, "mediaprojection", if (png) "image/png" else "image/jpeg",
+                        physRegion, key
                     )
                     if (work !== bmp) work.recycle()
-                    synchronized(frameCacheLock) { cachedFrameKey = key; cachedFrame = res }
+                    synchronized(frameCacheLock) { cachedFrameKey = cacheKey; cachedFrame = res }
                     return res
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
             }
         }
-        val shot = requireA11y().captureScreenshot(null, if (maxWidth > 0) maxWidth else null, "jpg", quality)
-        return FrameResult(shot.bytes, shot.outWidth, shot.outHeight, shot.origWidth, shot.origHeight, -1L, "accessibility")
+        val shot = requireA11y().captureScreenshot(
+            region = if (reg != null) region else null,
+            maxWidth = if (maxWidth > 0) maxWidth else null,
+            format = if (png) "png" else "jpg",
+            quality = q,
+            fresh = fresh
+        )
+        return FrameResult(
+            shot.bytes, shot.outWidth, shot.outHeight, shot.origWidth, shot.origHeight,
+            -1L, "accessibility", shot.mime,
+            reg?.let { FrameMath.clampRegion(it, shot.origWidth, shot.origHeight) }
+        )
     }
+
+    /** since_seq from the query string, the JSON body, or an X-Since-Seq header. */
+    private fun sinceSeq(session: IHTTPSession, body: JSONObject? = null): Long? =
+        body?.takeIf { it.has("since_seq") }?.optLong("since_seq")
+            ?: q(session, "since_seq")?.toLongOrNull()
+            ?: session.headers["x-since-seq"]?.toLongOrNull()
+
+    /**
+     * Skip-unchanged check, done BEFORE any encode: true when the caller already
+     * holds the frame it would get (same seq, via since_seq or If-None-Match).
+     */
+    private fun callerHasFrame(session: IHTTPSession, since: Long?, key: String): Boolean {
+        val seq = currentFrameSeq()
+        if (seq < 0) return false
+        return FrameMath.isUnchanged(since, seq) ||
+            FrameMath.matchesEtag(session.headers["if-none-match"], seq, key)
+    }
+
+    private fun addFrameHeaders(resp: Response, seq: Long, key: String, f: FrameResult? = null): Response {
+        resp.addHeader("X-Frame-Seq", seq.toString())
+        resp.addHeader("X-Frame-Age-Ms", ScreenCaptureService.frameStore.ageMs().toString())
+        resp.addHeader("Cache-Control", "no-cache")
+        if (seq >= 0) resp.addHeader("ETag", FrameMath.etag(seq, key))
+        if (f != null) {
+            resp.addHeader("X-Capture-Source", f.source)
+            resp.addHeader("X-Frame-W", f.w.toString())
+            resp.addHeader("X-Frame-H", f.h.toString())
+            resp.addHeader("X-Orig-W", f.origW.toString())
+            resp.addHeader("X-Orig-H", f.origH.toString())
+            f.region?.let { resp.addHeader("X-Region", it.joinToString(",")) }
+        }
+        return resp
+    }
+
+    /** Raw image bytes (no base64, no JSON) with frame metadata in headers. */
+    private fun imageResponse(f: FrameResult): Response =
+        addFrameHeaders(
+            newFixedLengthResponse(Response.Status.OK, f.mime, ByteArrayInputStream(f.bytes), f.bytes.size.toLong()),
+            f.seq, f.key, f
+        )
+
+    /** A few bytes instead of a whole image when the screen has not changed. */
+    private fun unchangedResponse(key: String): Response {
+        val seq = currentFrameSeq()
+        val resp = newFixedLengthResponse(Response.Status.NOT_MODIFIED, "image/jpeg", "")
+        resp.addHeader("X-Unchanged", "1")
+        return addFrameHeaders(resp, seq, key)
+    }
+
+    private fun frameJson(f: FrameResult): JSONObject = JSONObject().apply {
+        put("ok", true)
+        put("mime", f.mime)
+        put("bytes", f.bytes.size)
+        put("orig_w", f.origW)
+        put("orig_h", f.origH)
+        put("w", f.w)
+        put("h", f.h)
+        put("source", f.source)
+        put("seq", f.seq)
+        f.region?.let { put("region", JSONArray(it.toList())) }
+        val b64 = Base64.encodeToString(f.bytes, Base64.NO_WRAP)
+        put("b64", b64)
+        if (f.mime == "image/png") put("png_b64", b64)
+    }
+
+    private fun unchangedJson(): JSONObject = JSONObject()
+        .put("ok", true).put("unchanged", true)
+        .put("seq", currentFrameSeq()).put("source", "mediaprojection")
+        .put("frame_age_ms", ScreenCaptureService.frameStore.ageMs())
 
     private fun captureStatusJson(): JSONObject = JSONObject().apply {
         put("ok", true)
@@ -338,8 +467,15 @@ class BridgeHttpServer(
                 val type = req[0]; val a = req[1]; val b = req[2]; val c = req[3]; val seq = req[4]
                 when (type) {
                     0x01 -> {
-                        val f = grabFrame(a, b)
-                        sendBinarySafe(BinaryProtocol.encodeFrame(f.seq, f.w, f.h, f.origW, f.origH, f.bytes))
+                        // Optional trailing since_seq (u32): reply with a 5-byte
+                        // UNCHANGED instead of a JPEG when the client already has it.
+                        val cur = currentFrameSeq()
+                        if (seq >= 0 && cur >= 0 && cur.toInt() == seq) {
+                            sendBinarySafe(BinaryProtocol.encodeUnchanged(seq))
+                        } else {
+                            val f = grabFrame(a, b)
+                            sendBinarySafe(BinaryProtocol.encodeFrame(f.seq, f.w, f.h, f.origW, f.origH, f.bytes))
+                        }
                     }
                     0x02 -> { requireA11y().touchDown(a, b, c); sendBinarySafe(BinaryProtocol.encodeTouchAck(a, true)) }
                     0x03 -> { requireA11y().touchMove(a, b, c) } // no ack: keep move path minimal
@@ -383,13 +519,27 @@ class BridgeHttpServer(
                         "ui_state" -> requireA11y().uiStateJson(request.optBoolean("full", false)).put("ok", true)
                         "batch" -> runBatch(request)
                         "shot" -> {
-                            val f = grabFrame(
-                                request.optInt("max_width", 540).coerceIn(160, 1080),
-                                request.optInt("quality", 60).coerceIn(20, 90)
-                            )
-                            JSONObject().put("ok", true).put("mime", "image/jpeg")
-                                .put("w", f.w).put("h", f.h).put("source", f.source)
-                                .put("b64", Base64.encodeToString(f.bytes, Base64.NO_WRAP))
+                            val since = if (request.has("since_seq")) request.optLong("since_seq") else null
+                            if (FrameMath.isUnchanged(since, currentFrameSeq())) {
+                                unchangedJson()
+                            } else {
+                                val f = grabFrame(
+                                    request.optInt("max_width", DEFAULT_SHOT_WIDTH).coerceIn(160, 1080),
+                                    request.optInt("quality", 60).coerceIn(20, 90),
+                                    request.optString("region", "").ifEmpty { null },
+                                    request.optString("format", "jpg")
+                                )
+                                if (request.optBoolean("binary", false) && f.mime == "image/jpeg") {
+                                    // Image goes as a binary 0x81 frame (no base64); this
+                                    // JSON reply only carries the metadata.
+                                    sendBinarySafe(BinaryProtocol.encodeFrame(f.seq, f.w, f.h, f.origW, f.origH, f.bytes))
+                                    JSONObject().put("ok", true).put("binary", true).put("seq", f.seq)
+                                        .put("w", f.w).put("h", f.h).put("source", f.source)
+                                        .put("bytes", f.bytes.size)
+                                } else {
+                                    frameJson(f)
+                                }
+                            }
                         }
                         "touch_down" -> { requireA11y().touchDown(request.optInt("pointer", 0), request.getInt("x"), request.getInt("y")); JSONObject().put("ok", true) }
                         "touch_move" -> { requireA11y().touchMove(request.optInt("pointer", 0), request.getInt("x"), request.getInt("y")); JSONObject().put("ok", true) }
@@ -695,7 +845,8 @@ class BridgeHttpServer(
                             desc = st.optString("desc", "").ifEmpty { null },
                             resId = st.optString("id", "").ifEmpty { null },
                             gone = st.optBoolean("gone", false),
-                            timeoutMs = st.optLong("timeout_ms", 5000L)
+                            timeoutMs = st.optLong("timeout_ms", 5000L),
+                            includeState = st.optBoolean("state", true)
                         )
                         "sleep" -> {
                             val ms = if (st.has("ms")) st.optLong("ms")
@@ -763,26 +914,12 @@ class BridgeHttpServer(
                         "assert" -> assertStep(st)
                         "shot" -> {
                             val region = st.optString("region", "").ifEmpty { null }
-                            if (region == null) {
-                                val f = grabFrame(st.optInt("max_width", 540), st.optInt("quality", 70))
-                                JSONObject().apply {
-                                    put("ok", true); put("mime", "image/jpeg"); put("bytes", f.bytes.size)
-                                    put("w", f.w); put("h", f.h); put("source", f.source)
-                                    put("b64", Base64.encodeToString(f.bytes, Base64.NO_WRAP))
-                                }
-                            } else {
-                                val shot = requireA11y().captureScreenshot(
-                                    region = region,
-                                    maxWidth = st.optInt("max_width", 540).let { if (it > 0) it else null },
-                                    format = st.optString("format", "jpg"),
-                                    quality = st.optInt("quality", 70)
-                                )
-                                JSONObject().apply {
-                                    put("ok", true); put("mime", shot.mime); put("bytes", shot.bytes.size)
-                                    put("w", shot.outWidth); put("h", shot.outHeight)
-                                    put("b64", Base64.encodeToString(shot.bytes, Base64.NO_WRAP))
-                                }
-                            }
+                            val bw = st.optInt("max_width", DEFAULT_SHOT_WIDTH)
+                            val bq = st.optInt("quality", DEFAULT_SHOT_QUALITY)
+                            val bf = st.optString("format", "jpg").lowercase()
+                            val since = if (st.has("since_seq")) st.optLong("since_seq") else null
+                            if (FrameMath.isUnchanged(since, currentFrameSeq())) unchangedJson()
+                            else frameJson(grabFrame(bw, bq, region, bf, st.optBoolean("fresh", false)))
                         }
                         else -> throw IllegalArgumentException("Unknown batch op: $op")
                     }
@@ -880,80 +1017,29 @@ class BridgeHttpServer(
         // 2. SCREENSHOTS (/shot base64 JSON + /screenshot raw bytes)
         // ==============================================================
         if ((path == "/screenshot" || path == "/gui/screenshot") && method == Method.GET) {
+            // Raw image bytes. Default width 0 = the native fast-capture width (no
+            // rescale). Region and PNG now use the fast path too when capture is on.
             val region = q(session, "region")
             val fmt = (q(session, "format") ?: "jpg").lowercase()
             val maxW = q(session, "max_width")?.toIntOrNull() ?: 0
             val qual = q(session, "quality")?.toIntOrNull() ?: 75
-            // Full-frame JPEG uses the shared fast path (MediaProjection when enabled,
-            // accessibility fallback otherwise). Cropped/PNG shots still use a11y.
-            if (region.isNullOrBlank() && (fmt == "jpg" || fmt == "jpeg")) {
-                val f = grabFrame(maxW, qual)
-                val resp = newFixedLengthResponse(
-                    Response.Status.OK, "image/jpeg",
-                    ByteArrayInputStream(f.bytes), f.bytes.size.toLong()
-                )
-                resp.addHeader("X-Capture-Source", f.source)
-                resp.addHeader("X-Frame-Seq", f.seq.toString())
-                resp.addHeader("X-Frame-Age-Ms", ScreenCaptureService.frameStore.ageMs().toString())
-                return resp
-            }
-            val shot = requireA11y().captureScreenshot(
-                region = region,
-                maxWidth = if (maxW > 0) maxW else null,
-                format = fmt,
-                quality = qual
-            )
-            return newFixedLengthResponse(
-                Response.Status.OK,
-                shot.mime,
-                ByteArrayInputStream(shot.bytes),
-                shot.bytes.size.toLong()
-            )
+            val key = frameKey(maxW, qual, FrameMath.parseRegion(region), fmt == "png")
+            if (callerHasFrame(session, sinceSeq(session), key)) return unchangedResponse(key)
+            return imageResponse(grabFrame(maxW, qual, region, fmt, q(session, "fresh") == "true"))
         }
 
         if (path == "/shot" && (method == Method.POST || method == Method.GET)) {
+            // JSON + base64, kept for agents that can only read JSON. Prefer
+            // GET /capture/frame (raw bytes, ~25% smaller on the wire).
             val body = if (method == Method.POST) readJson(session) else JSONObject()
             val region = body.optString("region", "").ifEmpty { q(session, "region") }
-            val maxW = if (body.has("max_width")) body.optInt("max_width") else (q(session, "max_width")?.toIntOrNull() ?: 720)
+            val maxW = if (body.has("max_width")) body.optInt("max_width") else (q(session, "max_width")?.toIntOrNull() ?: DEFAULT_SHOT_WIDTH)
             val fmt = body.optString("format", q(session, "format") ?: "jpg").lowercase()
-            val qual = body.optInt("quality", q(session, "quality")?.toIntOrNull() ?: 72)
-
-            if (region.isNullOrBlank() && (fmt == "jpg" || fmt == "jpeg")) {
-                val f = grabFrame(maxW, qual)
-                val b64 = Base64.encodeToString(f.bytes, Base64.NO_WRAP)
-                return ok(JSONObject().apply {
-                    put("ok", true)
-                    put("mime", "image/jpeg")
-                    put("bytes", f.bytes.size)
-                    put("orig_w", f.origW)
-                    put("orig_h", f.origH)
-                    put("w", f.w)
-                    put("h", f.h)
-                    put("source", f.source)
-                    put("seq", f.seq)
-                    put("b64", b64)
-                })
-            }
-
-            val shot = requireA11y().captureScreenshot(
-                region = region,
-                maxWidth = if (maxW > 0) maxW else null,
-                format = fmt,
-                quality = qual
-            )
-            val b64 = Base64.encodeToString(shot.bytes, Base64.NO_WRAP)
-            return ok(JSONObject().apply {
-                put("ok", true)
-                put("mime", shot.mime)
-                put("bytes", shot.bytes.size)
-                put("orig_w", shot.origWidth)
-                put("orig_h", shot.origHeight)
-                put("w", shot.outWidth)
-                put("h", shot.outHeight)
-                put("source", "accessibility")
-                put("b64", b64)
-                if (shot.mime == "image/png") put("png_b64", b64)
-            })
+            val qual = body.optInt("quality", q(session, "quality")?.toIntOrNull() ?: DEFAULT_SHOT_QUALITY)
+            val fresh = body.optBoolean("fresh", q(session, "fresh") == "true")
+            val key = frameKey(maxW, qual, FrameMath.parseRegion(region), fmt == "png")
+            if (callerHasFrame(session, sinceSeq(session, body), key)) return ok(unchangedJson())
+            return ok(frameJson(grabFrame(maxW, qual, region, fmt, fresh)))
         }
 
         // ==============================================================
@@ -1008,7 +1094,10 @@ class BridgeHttpServer(
                     desc = b.optString("desc", "").ifEmpty { null },
                     resId = b.optString("id", "").ifEmpty { null },
                     gone = b.optBoolean("gone", false),
-                    timeoutMs = b.optLong("timeout_ms", 6000L)
+                    timeoutMs = b.optLong("timeout_ms", 6000L),
+                    // state=false skips the full screen tree in the reply (smaller,
+                    // faster through the tunnel when you only need "did it appear").
+                    includeState = b.optBoolean("state", true)
                 )
             )
         }
@@ -1763,11 +1852,16 @@ class BridgeHttpServer(
         }
 
         if (path == "/capture/frame" && method == Method.GET) {
-            val f = grabFrame(
-                q(session, "max_width")?.toIntOrNull() ?: 720,
-                q(session, "quality")?.toIntOrNull() ?: 70
-            )
-            return newFixedLengthResponse(Response.Status.OK, "image/jpeg", ByteArrayInputStream(f.bytes), f.bytes.size.toLong())
+            // The fastest way to see the screen: raw JPEG bytes, frame info in
+            // headers, and 304 + X-Unchanged when the caller already has this frame
+            // (pass since_seq=<X-Frame-Seq from last time> or If-None-Match: <ETag>).
+            val maxW = q(session, "max_width")?.toIntOrNull() ?: DEFAULT_SHOT_WIDTH
+            val qual = q(session, "quality")?.toIntOrNull() ?: DEFAULT_SHOT_QUALITY
+            val region = q(session, "region")
+            val fmt = (q(session, "format") ?: "jpg").lowercase()
+            val key = frameKey(maxW, qual, FrameMath.parseRegion(region), fmt == "png")
+            if (callerHasFrame(session, sinceSeq(session), key)) return unchangedResponse(key)
+            return imageResponse(grabFrame(maxW, qual, region, fmt, q(session, "fresh") == "true"))
         }
 
         if (path == "/capture/pixel" && method == Method.GET) {

@@ -20,6 +20,30 @@ class BinaryProtocolTest {
     }
 
     @Test
+    fun shot_withoutSinceSeq_reportsMinusOne() {
+        val d = BinaryProtocol.decode(byteArrayOf(0x01, 60, 55))!!
+        assertEquals(-1, d[4])
+    }
+
+    @Test
+    fun shot_withSinceSeq_roundTrip() {
+        val buf = ByteBuffer.allocate(7).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x01); buf.put(60); buf.put(55); buf.putInt(4242)
+        val d = BinaryProtocol.decode(buf.array())!!
+        assertEquals(480, d[1])
+        assertEquals(55, d[2])
+        assertEquals(4242, d[4])
+    }
+
+    @Test
+    fun unchanged_layout() {
+        val b = BinaryProtocol.encodeUnchanged(77)
+        assertEquals(5, b.size)
+        assertEquals(BinaryProtocol.S_UNCHANGED, b[0])
+        assertEquals(77, ByteBuffer.wrap(b, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+    }
+
+    @Test
     fun touchDown_v1_roundTrip() {
         val buf = ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(0x02); buf.put(1); buf.putShort(300); buf.putShort(1500)

@@ -8,7 +8,9 @@ import java.nio.ByteOrder
  * Avoids JSON parsing and base64 (which inflates payloads ~33%) for frames/touch.
  *
  * v1 (kept for compatibility):
- *   0x01 SHOT        [type:u8][max_width/8:u8][quality:u8]
+ *   0x01 SHOT        [type:u8][max_width/8:u8][quality:u8]([since_seq:u32] optional)
+ *        With since_seq, the server answers UNCHANGED (5 bytes) instead of a JPEG
+ *        when the newest frame is still the one the client already has.
  *   0x02 TOUCH_DOWN  [type:u8][pointer:u8][x:u16][y:u16]
  *   0x03 TOUCH_MOVE  [type:u8][pointer:u8][x:u16][y:u16]
  *   0x04 TOUCH_UP    [type:u8][pointer:u8]
@@ -25,6 +27,7 @@ import java.nio.ByteOrder
  *   0x90 TOUCH_ACK_SEQ [type:u8][pointer:u8][seq:u32][status:u8]    (v2)
  *        status: 0=queued, 1=invalid, 2=accessibility_unavailable
  *   0x85 PONG          [type:u8][seq:u32][server_time_ms:u64]
+ *   0x83 UNCHANGED     [type:u8][seq:u32]                            (reply to SHOT+since_seq)
  */
 object BinaryProtocol {
     const val C_SHOT: Byte = 0x01
@@ -40,6 +43,7 @@ object BinaryProtocol {
     const val S_TOUCH_ACK: Byte = 0x82.toByte()
     const val S_TOUCH_ACK_SEQ: Byte = 0x90.toByte()
     const val S_PONG: Byte = 0x85.toByte()
+    const val S_UNCHANGED: Byte = 0x83.toByte()
 
     const val ACK_QUEUED: Byte = 0
     const val ACK_INVALID: Byte = 1
@@ -62,6 +66,13 @@ object BinaryProtocol {
         buf.put(S_PONG)
         buf.putInt(seq)
         buf.putLong(serverTimeMs)
+        return buf.array()
+    }
+
+    fun encodeUnchanged(seq: Int): ByteArray {
+        val buf = ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(S_UNCHANGED)
+        buf.putInt(seq)
         return buf.array()
     }
 
@@ -90,7 +101,9 @@ object BinaryProtocol {
                 if (buf.remaining() < 2) return null
                 val maxW = (buf.get().toInt() and 0xFF) * 8
                 val q = buf.get().toInt() and 0xFF
-                intArrayOf(type, maxW, q, 0, -1)
+                // Optional since_seq; -1 means "send the frame regardless".
+                val since = if (buf.remaining() >= 4) buf.int else -1
+                intArrayOf(type, maxW, q, 0, since)
             }
             0x02, 0x03 -> { // DOWN / MOVE (v1)
                 if (buf.remaining() < 5) return null

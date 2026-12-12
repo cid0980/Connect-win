@@ -63,6 +63,9 @@ class ScreenCaptureService : Service() {
         private val convertFailCount = java.util.concurrent.atomic.AtomicLong(0)
         private val publishCount = java.util.concurrent.atomic.AtomicLong(0)
         private val exceptionCount = java.util.concurrent.atomic.AtomicLong(0)
+        private val autoHealCount = java.util.concurrent.atomic.AtomicLong(0)
+        private const val STALL_MS = 2500L
+        private const val HEAL_COOLDOWN_MS = 5000L
         private val startedAtMs = android.os.SystemClock.elapsedRealtime()
 
         /** Snapshot for /capture/status. Resets nothing; counters are monotonic. */
@@ -73,6 +76,7 @@ class ScreenCaptureService : Service() {
             put("convert_failed", convertFailCount.get())
             put("published", publishCount.get())
             put("exceptions", exceptionCount.get())
+            put("auto_heals", autoHealCount.get())
             // Verdict, in plain words. Thresholds matter here: an earlier version
             // called 13 skipped frames out of 98 "most are dropped", which pointed at
             // the fps cap when the real issue was that the display was only delivering
@@ -134,6 +138,9 @@ class ScreenCaptureService : Service() {
     @Volatile private var maxWidth = 720
     @Volatile private var fps = 30
     private var lastFrameAt = 0L
+    private var vdWidth = 0
+    private var vdHeight = 0
+    private var lastHealAt = 0L
     private var displayListener: DisplayManager.DisplayListener? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -194,8 +201,9 @@ class ScreenCaptureService : Service() {
         thread = HandlerThread("cw-capture").apply { start() }
         handler = Handler(thread!!.looper)
 
-        createVirtualDisplay()
+        onCaptureThread { attachSurface(forceNewReader = false) }
         registerRotationListener()
+        handler?.postDelayed(stallWatchdog, 1000L)
         instance = this
         BridgeState.captureWanted = true
         BridgeState.log("Capture: MediaProjection live (max_width=$maxWidth, fps=$fps)")
@@ -209,77 +217,165 @@ class ScreenCaptureService : Service() {
         return p
     }
 
-    private fun createVirtualDisplay() {
-        val proj = projection ?: return
+    /**
+     * One listener for every ImageReader we ever attach. Runs on the capture thread.
+     */
+    private val imageListener = ImageReader.OnImageAvailableListener { ir ->
+        // FIX (frame-rate bug): the fps throttle MUST NOT return from inside the
+        // try block. Doing so skipped the `finally { img.close() }`, leaking an
+        // ImageReader buffer per dropped frame. Once all slots (maxImages=2) were
+        // held, acquireLatestImage() returned null forever, so frameStore stopped
+        // publishing (~1.3 fps measured on-device instead of the configured 30).
+        // Now we always acquire and always close; throttling is a no-op decision
+        // that still releases the buffer.
+        imageAvailableCount.incrementAndGet()
+        val img = try {
+            ir.acquireLatestImage()
+        } catch (t: Throwable) {
+            exceptionCount.incrementAndGet()
+            null
+        } ?: return@OnImageAvailableListener
+        acquiredCount.incrementAndGet()
+        // `run` gives the block a name we can return from, which is what the
+        // original bug needed: `try` in Kotlin is not a lambda, so you cannot
+        // `return@try` to skip work while still running `finally`. Escaping the
+        // throttle must not skip img.close().
+        try {
+            run throttled@{
+                val now = SystemClock.elapsedRealtime()
+                val minInterval = if (fps > 0) 1000L / fps else 0L
+                if (now - lastFrameAt < minInterval) {
+                    throttleSkipCount.incrementAndGet()
+                    return@throttled
+                }
+                lastFrameAt = now
+                val bmp = imageToBitmap(img) ?: run {
+                    convertFailCount.incrementAndGet()
+                    return@throttled
+                }
+                frameStore.publish(bmp)
+                publishCount.incrementAndGet()
+                val publishedAt = SystemClock.elapsedRealtime()
+                // Instrumentation: capture->publish cost, and resolution of any
+                // pending dispatch->seen measurements against this new frame.
+                LatencyStats.onPublished(now, publishedAt)
+                if (LatencyStats.pendingCount() > 0) {
+                    LatencyStats.signature(bmp)?.let { sig ->
+                        LatencyStats.onFrameSignature(
+                            sig, bmp.width, bmp.height, publishedAt
+                        )
+                    }
+                }
+                ReflexEngine.onFrame()
+            }
+        } catch (t: Throwable) {
+            exceptionCount.incrementAndGet()
+            BridgeState.log("Capture frame error: ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            img.close()
+        }
+    }
+
+    private fun targetSize(): Triple<Int, Int, Int> {
         val real = realSize()
         val scale = if (maxWidth in 1 until real.x) maxWidth.toFloat() / real.x else 1f
         val w = (real.x * scale).toInt().coerceAtLeast(2)
         val h = (real.y * scale).toInt().coerceAtLeast(2)
         val dpi = (resources.displayMetrics.densityDpi * scale).toInt().coerceAtLeast(1)
+        return Triple(w, h, dpi)
+    }
 
-        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4) // 2 -> 4: headroom so a slow consumer can't starve the producer
-        reader.setOnImageAvailableListener({ ir ->
-            // FIX (frame-rate bug): the fps throttle MUST NOT return from inside the
-            // try block. Doing so skipped the `finally { img.close() }`, leaking an
-            // ImageReader buffer per dropped frame. Once all slots (maxImages=2) were
-            // held, acquireLatestImage() returned null forever, so frameStore stopped
-            // publishing (~1.3 fps measured on-device instead of the configured 30).
-            // Now we always acquire and always close; throttling is a no-op decision
-            // that still releases the buffer.
-            imageAvailableCount.incrementAndGet()
-            val img = try {
-                ir.acquireLatestImage()
-            } catch (t: Throwable) {
-                exceptionCount.incrementAndGet()
-                null
-            } ?: return@setOnImageAvailableListener
-            acquiredCount.incrementAndGet()
-            // `run` gives the block a name we can return from, which is what the
-            // original bug needed: `try` in Kotlin is not a lambda, so you cannot
-            // `return@try` to skip work while still running `finally`. Escaping the
-            // throttle must not skip img.close().
+    private fun newReader(w: Int, h: Int): ImageReader =
+        // 4 buffers: headroom so a slow consumer can't starve the producer
+        ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4).apply {
+            setOnImageAvailableListener(imageListener, handler)
+        }
+
+    /**
+     * Attach (or re-attach) the capture surface. Must run on the capture thread.
+     *
+     * There is exactly ONE VirtualDisplay per MediaProjection grant. Android 14+
+     * refuses a second createVirtualDisplay() on the same projection, and the old
+     * code called it again on every rotation, width change and /capture/restart
+     * (without releasing the first), which is how capture could silently die and
+     * fall back to the slow ~3 fps accessibility screenshots. Now:
+     *  - first call creates the display,
+     *  - a size change resizes it in place,
+     *  - a restart swaps in a fresh ImageReader surface (what recovered the
+     *    measured stall) while keeping the same display and grant.
+     */
+    private fun attachSurface(forceNewReader: Boolean) {
+        val proj = projection ?: return
+        val (w, h, dpi) = targetSize()
+        val vd = virtualDisplay
+        if (vd == null) {
+            val reader = newReader(w, h)
+            imageReader = reader
+            virtualDisplay = proj.createVirtualDisplay(
+                "cw-capture", w, h, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface, null, handler
+            )
+            vdWidth = w
+            vdHeight = h
+            return
+        }
+        val sizeChanged = w != vdWidth || h != vdHeight
+        if (!sizeChanged && !forceNewReader) return
+        val old = imageReader
+        val reader = newReader(w, h)
+        vd.surface = null
+        if (sizeChanged) vd.resize(w, h, dpi)
+        vd.surface = reader.surface
+        imageReader = reader
+        vdWidth = w
+        vdHeight = h
+        runCatching { old?.close() }
+        BridgeState.log("Capture: surface ${if (sizeChanged) "resized to ${w}x$h" else "renewed"}")
+    }
+
+    /** Run [block] on the capture thread and wait for it (bounded). */
+    private fun <T> onCaptureThread(block: () -> T): T {
+        val h = handler ?: throw IllegalStateException("capture not running")
+        if (android.os.Looper.myLooper() == h.looper) return block()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result: Result<T>? = null
+        h.post {
+            result = runCatching(block)
+            latch.countDown()
+        }
+        if (!latch.await(3, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw IllegalStateException("capture thread did not respond")
+        }
+        return result!!.getOrThrow()
+    }
+
+    /**
+     * Self-heal the stall measured on-device (frames stop arriving after a while
+     * and only a surface renew brings them back). If the screen has visibly
+     * changed (accessibility saw a window/content event) but no frame has been
+     * published for [STALL_MS], renew the surface. Rate-limited.
+     */
+    private val stallWatchdog = object : Runnable {
+        override fun run() {
+            val hnd = handler ?: return
             try {
-                run throttled@{
-                    val now = SystemClock.elapsedRealtime()
-                    val minInterval = if (fps > 0) 1000L / fps else 0L
-                    if (now - lastFrameAt < minInterval) {
-                        throttleSkipCount.incrementAndGet()
-                        return@throttled
-                    }
-                    lastFrameAt = now
-                    val bmp = imageToBitmap(img) ?: run {
-                        convertFailCount.incrementAndGet()
-                        return@throttled
-                    }
-                    frameStore.publish(bmp)
-                    publishCount.incrementAndGet()
-                    val publishedAt = SystemClock.elapsedRealtime()
-                    // Instrumentation: capture->publish cost, and resolution of any
-                    // pending dispatch->seen measurements against this new frame.
-                    LatencyStats.onPublished(now, publishedAt)
-                    if (LatencyStats.pendingCount() > 0) {
-                        LatencyStats.signature(bmp)?.let { sig ->
-                            LatencyStats.onFrameSignature(
-                                sig, bmp.width, bmp.height, publishedAt
-                            )
-                        }
-                    }
-                    ReflexEngine.onFrame()
+                val now = SystemClock.elapsedRealtime()
+                val lastFrame = frameStore.timestampMs
+                val lastUi = com.cid0980.connectwin.BridgeAccessibilityService.lastUiEventAtMs
+                val stalled = lastFrame > 0L && now - lastFrame > STALL_MS &&
+                    lastUi > lastFrame + 200L && now - lastHealAt > HEAL_COOLDOWN_MS
+                if (stalled && virtualDisplay != null) {
+                    lastHealAt = now
+                    autoHealCount.incrementAndGet()
+                    attachSurface(forceNewReader = true)
+                    BridgeState.log("Capture: stall detected, surface renewed")
                 }
             } catch (t: Throwable) {
-                exceptionCount.incrementAndGet()
-                BridgeState.log("Capture frame error: ${t.javaClass.simpleName}: ${t.message}")
-            } finally {
-                img.close()
+                BridgeState.log("Capture: watchdog ${t.javaClass.simpleName}")
             }
-        }, handler)
-        imageReader = reader
-
-        virtualDisplay = proj.createVirtualDisplay(
-            "cw-capture", w, h, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface, null, handler
-        )
+            hnd.postDelayed(this, 1000L)
+        }
     }
 
     private fun imageToBitmap(img: android.media.Image): Bitmap? {
@@ -330,7 +426,7 @@ class ScreenCaptureService : Service() {
         val v = target.coerceIn(160, 2400)
         val before = maxWidth
         maxWidth = v
-        val r = try { createVirtualDisplay(); null } catch (t: Throwable) { t }
+        val r = try { onCaptureThread { attachSurface(forceNewReader = false) }; null } catch (t: Throwable) { t }
         return org.json.JSONObject()
             .put("ok", r == null)
             .put("was", before)
@@ -352,7 +448,7 @@ class ScreenCaptureService : Service() {
     fun restartDisplay(): org.json.JSONObject {
         val out = org.json.JSONObject()
         return try {
-            createVirtualDisplay()
+            onCaptureThread { attachSurface(forceNewReader = true) }
             BridgeState.log("Capture: display restarted")
             out.put("ok", true).put("restarted", true)
         } catch (t: Throwable) {
@@ -367,11 +463,12 @@ class ScreenCaptureService : Service() {
             override fun onDisplayAdded(displayId: Int) {}
             override fun onDisplayRemoved(displayId: Int) {}
             override fun onDisplayChanged(displayId: Int) {
-                handler?.post {
-                    virtualDisplay?.release()
-                    imageReader?.close()
-                    createVirtualDisplay()
-                }
+                // Fires for many reasons (refresh-rate switches, brightness, our own
+                // virtual display). Only the real screen matters, and only when its
+                // size actually changed; attachSurface() is a no-op otherwise.
+                if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+                runCatching { attachSurface(forceNewReader = false) }
+                    .onFailure { BridgeState.log("Capture: resize failed ${it.javaClass.simpleName}") }
             }
         }
         dm.registerDisplayListener(listener, handler)
@@ -380,6 +477,9 @@ class ScreenCaptureService : Service() {
 
     private fun stopCapture() {
         instance = null
+        handler?.removeCallbacks(stallWatchdog)
+        vdWidth = 0
+        vdHeight = 0
         runCatching { virtualDisplay?.release() }
         runCatching { imageReader?.close() }
         runCatching { projection?.unregisterCallback(projectionCallback) }
