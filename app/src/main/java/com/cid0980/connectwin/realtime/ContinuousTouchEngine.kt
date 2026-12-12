@@ -246,6 +246,7 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
         if (!any) { running = false; return }
 
         dispatching = true
+        (service as? com.cid0980.connectwin.BridgeAccessibilityService)?.invalidateShotCache()
         val ok = service.dispatchGesture(builder.build(), object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 handler.post { onTickDone(true) }

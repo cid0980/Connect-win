@@ -36,6 +36,25 @@ class BridgeAccessibilityService : AccessibilityService() {
         @Volatile
         var currentActivity: String = ""
             private set
+
+        /**
+         * elapsedRealtime of the last accessibility event (window/content/focus
+         * change). Lets ui/wait react to a change instead of polling, and lets fast
+         * capture tell "screen is static" apart from "capture has stalled".
+         */
+        @Volatile
+        var lastUiEventAtMs: Long = 0L
+            private set
+
+        @Volatile
+        private var uiEventSeq: Long = 0L
+        private val uiEventLock = java.util.concurrent.locks.ReentrantLock()
+        private val uiEventCond = uiEventLock.newCondition()
+
+        /** Accessibility takeScreenshot refuses calls closer than ~333 ms apart. */
+        private const val SHOT_MIN_INTERVAL_MS = 340L
+        /** A slow-path shot younger than this is reused if nothing changed since. */
+        private const val SHOT_REUSE_MS = 333L
     }
 
     private val shotExecutor = Executors.newSingleThreadExecutor()
@@ -102,6 +121,15 @@ class BridgeAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        lastUiEventAtMs = android.os.SystemClock.elapsedRealtime()
+        invalidateShotCache()
+        uiEventLock.lock()
+        try {
+            uiEventSeq++
+            uiEventCond.signalAll()
+        } finally {
+            uiEventLock.unlock()
+        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString() ?: ""
             val cls = event.className?.toString() ?: ""
@@ -357,6 +385,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         expectText: String? = null,
         expectTimeoutMs: Long = 3000L
     ): JSONObject {
+        invalidateShotCache()
         require(method == "auto" || method == "gesture" || method == "accessibility") { "Unknown click method" }
         val matches = matchNode(ref = ref, text = text, desc = desc, resId = resId, exact = exact)
         if (matches.isEmpty()) {
@@ -400,6 +429,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         append: Boolean = false,
         submit: Boolean = false
     ): JSONObject {
+        invalidateShotCache()
         var chosen: ParsedNode? = null
         if (ref != null || !target.isNullOrEmpty() || !resId.isNullOrEmpty()) {
             val matches = matchNode(ref = ref, text = target, resId = resId, preferEditable = true)
@@ -452,30 +482,58 @@ class BridgeAccessibilityService : AccessibilityService() {
         desc: String? = null,
         resId: String? = null,
         gone: Boolean = false,
-        timeoutMs: Long = 6000L
+        timeoutMs: Long = 6000L,
+        includeState: Boolean = true
     ): JSONObject {
         val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(200L, 25_000L)
         val t0 = System.currentTimeMillis()
-        while (System.currentTimeMillis() < deadline) {
+        var checks = 0
+        while (true) {
+            // Read the event counter BEFORE checking, so a change that lands while
+            // we check is not missed by the wait below.
+            val seqBefore = uiEventSeq
             val matches = matchNode(text = text, desc = desc, resId = resId)
+            checks++
             val satisfied = if (gone) matches.isEmpty() else matches.isNotEmpty()
             if (satisfied) {
                 return JSONObject().apply {
                     put("ok", true)
                     put("waited_ms", System.currentTimeMillis() - t0)
+                    put("checks", checks)
                     if (!gone && matches.isNotEmpty()) {
                         put("matched", matches.first().toJson())
                     }
-                    put("state", uiStateJson())
+                    if (includeState) put("state", uiStateJson())
                 }
             }
-            Thread.sleep(150)
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) break
+            // Event-driven: wake as soon as the screen reports a change (events are
+            // batched every ~50 ms by the service config) instead of a fixed 150 ms
+            // sleep. The 250 ms cap is a safety net for screens that change without
+            // emitting events.
+            awaitUiEvent(seqBefore, minOf(remaining, 250L))
         }
         return JSONObject().apply {
             put("ok", false)
             put("timeout", true)
             put("waited_ms", System.currentTimeMillis() - t0)
-            put("state", uiStateJson())
+            put("checks", checks)
+            if (includeState) put("state", uiStateJson())
+        }
+    }
+
+    private fun awaitUiEvent(seqBefore: Long, maxWaitMs: Long) {
+        uiEventLock.lock()
+        try {
+            var nanos = TimeUnit.MILLISECONDS.toNanos(maxWaitMs)
+            while (uiEventSeq == seqBefore && nanos > 0L) {
+                nanos = uiEventCond.awaitNanos(nanos)
+            }
+        } catch (ie: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            uiEventLock.unlock()
         }
     }
 
@@ -572,6 +630,7 @@ class BridgeAccessibilityService : AccessibilityService() {
                 )
             }
         }
+        invalidateShotCache()
         val dispatched = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
@@ -706,6 +765,7 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     fun triggerGlobalAction(name: String): Boolean {
+        invalidateShotCache()
         val act = when (name.trim().lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
@@ -734,62 +794,113 @@ class BridgeAccessibilityService : AccessibilityService() {
         val outHeight: Int
     )
 
+    // ------------------------------------------------------------------
+    // Slow-path (accessibility) screenshot acquisition.
+    //
+    // Android refuses takeScreenshot calls closer than ~333 ms apart. The old code
+    // retried with fixed 380/760/1140 ms sleeps, so two quick shots could cost over
+    // a second. Now:
+    //  - a shot younger than 333 ms is reused, but ONLY if no gesture, UI action or
+    //    accessibility event happened since (any of those invalidates it), so a
+    //    "tap then shot" never returns the pre-tap screen;
+    //  - otherwise we wait exactly the remaining cool-down, not a fixed backoff.
+    // ------------------------------------------------------------------
+    private val shotCacheLock = Any()      // short holds only; taken from the main thread
+    private val shotAcquireLock = Any()    // serialises takeScreenshot calls
+    private var cachedShot: Bitmap? = null
+    private var cachedShotAt = 0L
+    @Volatile private var shotGeneration = 0L
+    private var lastShotRequestAt = 0L
+
+    fun invalidateShotCache() {
+        synchronized(shotCacheLock) {
+            shotGeneration++
+            cachedShot?.let { if (!it.isRecycled) it.recycle() }
+            cachedShot = null
+        }
+    }
+
+    private fun cachedShotCopy(): Bitmap? = synchronized(shotCacheLock) {
+        val c = cachedShot
+        if (c != null && !c.isRecycled &&
+            android.os.SystemClock.elapsedRealtime() - cachedShotAt < SHOT_REUSE_MS
+        ) c.copy(Bitmap.Config.ARGB_8888, false) else null
+    }
+
+    /** Returns a private bitmap the caller owns (and must recycle). */
+    private fun acquireScreenshot(fresh: Boolean): Bitmap {
+        if (!fresh) cachedShotCopy()?.let { return it }
+        synchronized(shotAcquireLock) {
+            // Another caller may have just taken one while we waited for the lock.
+            if (!fresh) cachedShotCopy()?.let { return it }
+            val genAtStart = shotGeneration
+            var bitmap: Bitmap? = null
+            var lastError = -1
+            for (attempt in 1..4) {
+                val wait = lastShotRequestAt + SHOT_MIN_INTERVAL_MS - android.os.SystemClock.elapsedRealtime()
+                if (wait > 0) Thread.sleep(wait)
+                lastShotRequestAt = android.os.SystemClock.elapsedRealtime()
+
+                val latch = CountDownLatch(1)
+                val bmpRef = AtomicReference<Bitmap?>(null)
+                var errCode = 0
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    shotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            try {
+                                val hb = screenshot.hardwareBuffer
+                                val wrapped = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                                val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                                wrapped?.recycle()
+                                hb.close()
+                                bmpRef.set(soft)
+                            } catch (_: Throwable) {
+                                errCode = -99
+                            } finally {
+                                latch.countDown()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            errCode = errorCode
+                            latch.countDown()
+                        }
+                    }
+                )
+                latch.await(6, TimeUnit.SECONDS)
+                bitmap = bmpRef.get()
+                if (bitmap != null) break
+                lastError = errCode
+                // Only the cool-down error is worth retrying; the loop head waits
+                // exactly as long as the cool-down still needs.
+                if (errCode != ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) break
+            }
+
+            val shot = bitmap ?: throw IllegalStateException(
+                "takeScreenshot failed (errorCode=$lastError). Note: FLAG_SECURE screens block capture."
+            )
+            synchronized(shotCacheLock) {
+                // Cache only if nothing changed while the shot was in flight.
+                if (shotGeneration == genAtStart) {
+                    cachedShot?.let { if (!it.isRecycled) it.recycle() }
+                    cachedShot = shot.copy(Bitmap.Config.ARGB_8888, false)
+                    cachedShotAt = android.os.SystemClock.elapsedRealtime()
+                }
+            }
+            return shot
+        }
+    }
+
     fun captureScreenshot(
         region: String? = null,
         maxWidth: Int? = null,
         format: String = "jpg",
-        quality: Int = 75
+        quality: Int = 75,
+        fresh: Boolean = false
     ): CapturedShot {
-        var bitmap: Bitmap? = null
-        var lastError = -1
-
-        // Android rate-limits takeScreenshot (~333ms cooldown -> errorCode 3). Retry smoothly.
-        for (attempt in 1..4) {
-            val latch = CountDownLatch(1)
-            val bmpRef = AtomicReference<Bitmap?>(null)
-            var errCode = 0
-
-            takeScreenshot(
-                Display.DEFAULT_DISPLAY,
-                shotExecutor,
-                object : TakeScreenshotCallback {
-                    override fun onSuccess(screenshot: ScreenshotResult) {
-                        try {
-                            val hb = screenshot.hardwareBuffer
-                            val wrapped = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
-                            val soft = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
-                            wrapped?.recycle()
-                            hb.close()
-                            bmpRef.set(soft)
-                        } catch (_: Throwable) {
-                            errCode = -99
-                        } finally {
-                            latch.countDown()
-                        }
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        errCode = errorCode
-                        latch.countDown()
-                    }
-                }
-            )
-
-            latch.await(6, TimeUnit.SECONDS)
-            bitmap = bmpRef.get()
-            if (bitmap != null) break
-            lastError = errCode
-            if (errCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT && attempt < 4) {
-                Thread.sleep(380L * attempt)
-            } else {
-                break
-            }
-        }
-
-        val src = bitmap ?: throw IllegalStateException(
-            "takeScreenshot failed (errorCode=$lastError). Note: FLAG_SECURE screens block capture."
-        )
-
+        val src = acquireScreenshot(fresh)
         val origW = src.width
         val origH = src.height
         var working = src

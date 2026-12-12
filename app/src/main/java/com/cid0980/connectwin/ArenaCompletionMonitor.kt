@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
@@ -51,16 +52,37 @@ class ArenaCompletionMonitor(private val service: BridgeAccessibilityService) {
         }
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    // The element walk (up to 3000 nodes, each an IPC call) used to run on the main
+    // thread every 1.2 s while Chrome was in front. The main thread also delivers
+    // gesture callbacks and accessibility events, so the walk delayed taps and
+    // ui/wait. It now runs on its own background thread; node queries are safe
+    // off the main thread.
+    private var workerThread: HandlerThread? = null
+    @Volatile private var handler: Handler = Handler(Looper.getMainLooper())
     private val transition = ArenaCompletionState()
     private val poll = object : Runnable {
         override fun run() {
+            val h = handler
+            // Stopped or restarted since this run was posted: do not resume.
+            if (h.looper != Looper.myLooper()) return
             try { inspect() } catch (_: Exception) { reset() }
-            handler.postDelayed(this, 1200)
+            h.postDelayed(this, 1200)
         }
     }
-    fun start() { handler.removeCallbacks(poll); handler.post(poll) }
-    fun stop() { handler.removeCallbacks(poll); reset() }
+    fun start() {
+        stop()
+        val t = HandlerThread("cw-arena-monitor", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
+        workerThread = t
+        handler = Handler(t.looper)
+        handler.post(poll)
+    }
+    fun stop() {
+        handler.removeCallbacks(poll)
+        workerThread?.quitSafely()
+        workerThread = null
+        handler = Handler(Looper.getMainLooper())
+        reset()
+    }
     private fun reset() { transition.reset() }
 
     private fun inspect() {
