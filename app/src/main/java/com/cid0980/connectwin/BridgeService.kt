@@ -47,7 +47,7 @@ class BridgeService : Service() {
         fun buildArenaSnippet(ctx: Context): String {
             val url = BridgeState.snapshot.value.tunnelUrl ?: "http://127.0.0.1:${BridgeState.HTTP_PORT}"
             val token = BridgeState.getOrCreateToken(ctx)
-            return "Mobile Bridge (Connect-win)\nBRIDGE_URL=$url\nBRIDGE_TOKEN=$token"
+            return "Mobile Bridge (Connect-win)\nBRIDGE_URL=$url\nBRIDGE_TOKEN=$token\nPhone task status: POST /agent/status with JSON {\"state\":\"working\"} at start and every 60s during work. Send state done only after verified success; paused for a pause or idle for cancellation/failure."
         }
     }
 
@@ -203,34 +203,39 @@ class BridgeService : Service() {
         )
 
         val activity = AgentActivity.snapshot(SystemClock.elapsedRealtime())
-        val tunnelLine = url ?: "Starting Cloudflare tunnel..."
-        val lastMove = activity.lastActionAgeMs?.let { "last move ${formatAge(it)}" }
-            ?: activity.lastRequestAgeMs?.let { "last request ${formatAge(it)}" }
-            ?: "no moves yet"
-        val title = if (CallPause.active) "Paused for a call" else when (activity.state) {
-            "working" -> "🤖 Agent working"
-            "paused" -> "⏸ Agent paused"
-            "done" -> "✅ Agent finished"
-            else -> "Connect-win bridge active"
+        val state = when {
+            CallPause.active -> "call"
+            url.isNullOrBlank() -> "connecting"
+            else -> activity.state
         }
-        val content = if (CallPause.active) "New actions are blocked until the call ends." else when (activity.state) {
-            "working", "paused", "done" -> "${activity.message} · $lastMove"
-            else -> tunnelLine
+        val title = when (state) {
+            "call" -> "Paused for a call"
+            "connecting" -> "Connecting the bridge…"
+            "working" -> "Agent at work"
+            "paused" -> "Task paused"
+            "done" -> "Task complete"
+            else -> "Bridge online"
         }
-        val expiresIn = activity.expiresInSeconds
+        val content = when (state) {
+            "call" -> "Phone actions are blocked until the call ends."
+            "connecting" -> "Waiting for a secure tunnel."
+            "working", "paused", "done" -> activity.message
+            else -> "Ready for your next task."
+        }
         val big = buildString {
             append(content)
-            append("\nBridge: ").append(tunnelLine)
-            append("\nStatus: ").append(activity.state)
-            if (activity.state == "working" && expiresIn != null) {
-                append(" (heartbeat expires in ").append(expiresIn).append("s)")
-            }
-            append("\nMoves: ").append(activity.actionCount)
-            append(" · Requests: ").append(activity.requestCount)
-            append("\nTap STOP to end the bridge and agent control.")
+            append("\n").append(activity.actionCount).append(" actions  ·  ")
+            append(activity.requestCount).append(" requests")
+            activity.lastActionAgeMs?.let { append("\nLast action: ").append(formatAge(it)) }
+        }
+        val accent = when (state) {
+            "call", "paused" -> 0xFFB15877.toInt()
+            "done" -> 0xFF337D70.toInt()
+            else -> 0xFF467BA3.toInt()
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .mahiruLook(this, accent)
+            .setSubText("Mobile bridge")
             .setContentTitle(title)
             .setContentText(content)
             .setStyle(NotificationCompat.BigTextStyle().bigText(big))
@@ -238,8 +243,8 @@ class BridgeService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setContentIntent(openAppPi)
-            .addAction(0, "Copy URL+Token", copyPi)
-            .addAction(0, "STOP", stopPi)
+            .addAction(0, "Copy URL + token", copyPi)
+            .addAction(0, "Stop bridge", stopPi)
             .build()
     }
 

@@ -3,6 +3,7 @@ package com.cid0980.connectwin.overlay
 import android.app.Notification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.cid0980.connectwin.mahiruLook
 import com.cid0980.connectwin.BridgeState
 import com.cid0980.connectwin.CallPause
 import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
@@ -84,7 +85,6 @@ class MahiruOverlayService : Service() {
     private val gate = CompanionSignals.gate
     private var lastDone = gate.completedAt
     private var lastStart = gate.startedAt
-    private var lastGreeting = -30_000L
     private var wasPaused = false
     private var wasRinging = false
     private var dismissAt = 0L
@@ -191,7 +191,6 @@ class MahiruOverlayService : Service() {
         val done = gate.completedAt
         val start = gate.startedAt
         if (!paused && interactive && viewTesting()) {
-            lastDone = done
             lastStart = start
             updatePreview(now)
             return
@@ -206,11 +205,11 @@ class MahiruOverlayService : Service() {
         }
         if (!paused && interactive) {
             when {
-                done != lastDone && now - done in 0..5000 && !gate.busy(now) -> say(Cue.DONE)
-                start != lastStart && now - start in 0..2000 && gate.busy(now) && now - lastGreeting >= 30_000L -> {
-                    say(Cue.START)
-                    lastGreeting = now
+                gate.completionReady(now, lastDone) && !speech.playing() && view != null -> {
+                    lastDone = done
+                    say(Cue.DONE)
                 }
+                start != lastStart && start > done && now - start in 0..2000 && gate.busy(now) -> say(Cue.START)
             }
             if (gate.busy(now) || dismissAt != 0L && view?.reaction != Cue.SLEEP) sleepAt = now + 25_000L
             if (now >= checkBatteryAt && dismissAt == 0L && !viewTesting()) {
@@ -224,7 +223,6 @@ class MahiruOverlayService : Service() {
                 if (now - lastSleep >= 300_000L) { say(Cue.SLEEP); lastSleep = now }
             }
         }
-        lastDone = done
         lastStart = start
         if (dismissAt > 0L) {
             if (!options.getBoolean("bubbles", true)) caption.hide()
@@ -302,9 +300,10 @@ class MahiruOverlayService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
+            .mahiruLook(this, 0xFFB15877.toInt())
             .setContentTitle("Mahiru is on screen")
-            .setContentText("Watching the bridge for activity")
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentText("Tap to open Connect-win.")
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setContentIntent(open)
             .build()

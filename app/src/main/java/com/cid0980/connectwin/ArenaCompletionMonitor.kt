@@ -38,8 +38,8 @@ class ArenaCompletionMonitor(private val service: BridgeAccessibilityService) {
             })
             if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
             val notification = NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(if (test) "Connect-win notification test" else "Arena response finished")
+                .mahiruLook(context, 0xFF337D70.toInt())
+                .setContentTitle(if (test) "Notification test" else if (direct) "Task complete" else "Check your Arena response")
                 .setContentText(if (test) "If you hear a sound, notifications are working." else if (direct) "The agent reports its work is complete. Open Arena for details." else "The response may have finished or stopped. Return to Arena to check.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)

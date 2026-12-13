@@ -745,6 +745,25 @@ class MainActivity : AppCompatActivity() {
         })
         settings.addView(cfgCard)
 
+        val developer = makeCard()
+        developer.addView(heading("Developer", R.drawable.ic_access))
+        developer.addView(label("Cid  ·  @cid0980", 18f, ink, true))
+        developer.addView(label("Connect-win  ·  v${BridgeState.VERSION}", 14f, muted).apply {
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        fun developerLink(title: String, url: String) {
+            developer.addView(makeButton(title) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    Toast.makeText(this, "No browser available", Toast.LENGTH_SHORT).show()
+                }
+            })
+        }
+        developerLink("GitHub profile", "https://github.com/cid0980")
+        developerLink("Project source", "https://github.com/cid0980/Connect-win")
+        settings.addView(developer)
+
         // 5. Live Audit Log Card
         val auditCard = makeCard()
         auditCard.addView(heading("Live audit log", R.drawable.ic_log))

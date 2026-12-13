@@ -1024,7 +1024,7 @@ class BridgeHttpServer(
             val now = SystemClock.elapsedRealtime()
             val snap = AgentActivity.setAgent(state, message, now, ttl)
             when (snap.state) {
-                "working" -> CompanionSignals.gate.action(now, (snap.expiresInSeconds ?: 6) * 1000L)
+                "working" -> CompanionSignals.gate.working(now, (snap.expiresInSeconds ?: 6) * 1000L)
                 "done" -> CompanionSignals.complete(now)
                 else -> CompanionSignals.gate.stop()
             }
