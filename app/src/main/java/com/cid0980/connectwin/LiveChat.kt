@@ -15,6 +15,9 @@ internal object LiveChat {
     @Volatile var revision = 0L; private set
     @Volatile var replies = 0; private set
     @Volatile var pending = 0; private set
+    // Drafts stay in memory across both views and configuration changes.
+    @Volatile var draft = ""
+    @Volatile var fullScreen = false
     @Volatile var panelOpen = false
     @Volatile var lastReplyAt = -10000L; private set
     @Volatile var lastAckAt = -10000L; private set
@@ -69,8 +72,11 @@ internal object LiveChat {
         save()
     }
     @Synchronized fun clear() { box.rows.clear(); save() }
-    @Synchronized fun display(): List<ChatInbox.Entry> {
-        if (replies > 0) {
+    @Synchronized fun delete(id: Long) {
+        if (box.rows.removeAll { it.id == id && !(!it.agent && it.urgent && !it.read) }) save()
+    }
+    @Synchronized fun display(markRead: Boolean = true): List<ChatInbox.Entry> {
+        if (markRead && replies > 0) {
             box.rows.filter { it.agent }.forEach { it.read=true; it.delivered=true }; save()
         }
         return box.rows.map { it.copy() }

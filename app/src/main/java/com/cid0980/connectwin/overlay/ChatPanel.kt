@@ -36,14 +36,14 @@ internal class ChatPanel(private val ctx: Context, private val wm: WindowManager
     private lateinit var status: TextView
     private lateinit var pause: Button
     private lateinit var input: EditText
-    private var draft=""
+
     private var seen=-1L
     private var confirmUntil=0L
     private var checkAt=0L
     private fun toast(text:String) = Toast.makeText(ctx,text,Toast.LENGTH_SHORT).show()
     fun close() {
         val window=root ?: return
-        draft=input.text.toString()
+        LiveChat.draft=input.text.toString()
         root=null; LiveChat.panelOpen=false
         runCatching { wm.removeViewImmediate(window) }
     }
@@ -51,17 +51,25 @@ internal class ChatPanel(private val ctx: Context, private val wm: WindowManager
         val text=input.text.toString().trim()
         if (text.isBlank()) { toast("Write a message first"); return }
         try { LiveChat.send(text,urgent) } catch (_:IllegalArgumentException) { toast("Inbox full. Clear history first."); return }
-        input.text.clear(); tick()
+        LiveChat.draft=""; input.text.clear(); tick()
     }
     @Suppress("DEPRECATION")
     fun open() {
-        if (root!=null) return
+        if (root!=null || LiveChat.fullScreen) return
         val window=LinearLayout(ctx).apply {
             orientation=LinearLayout.VERTICAL; background=bg(0xfffffaf4.toInt(),23)
             setPadding(dp(10),dp(8),dp(10),dp(10)); elevation=dp(9).toFloat()
         }
         val head=row()
         head.addView(label("Live chat",19f,ink).apply { typeface=Typeface.DEFAULT_BOLD },weight())
+        head.addView(button("⤢",blue,sky) {
+            close()
+            try {
+                ctx.startActivity(android.content.Intent(ctx,MainActivity::class.java)
+                    .setAction(MainActivity.OPEN_CHAT)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            } catch (_: Exception) { toast("Open Connect-win → Chat") }
+        }.apply { contentDescription="Expand chat"; textSize=20f },dp(42),dp(42))
         head.addView(button("Clear",rose,Color.TRANSPARENT) {
             val now=SystemClock.elapsedRealtime()
             if (now < confirmUntil) {
@@ -89,7 +97,7 @@ internal class ChatPanel(private val ctx: Context, private val wm: WindowManager
             hint="Message the agent…"; setHintTextColor(0xff65748a.toInt());setTextColor(ink);textSize=15f
             background=bg(Color.WHITE,12);setPadding(dp(12),dp(8),dp(12),dp(8));minHeight=dp(46);maxLines=2
             filters=arrayOf(InputFilter.LengthFilter(2000));imeOptions=EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            setText(draft);setSelection(length())
+            setText(LiveChat.draft);setSelection(length())
         }
         window.addView(input,LinearLayout.LayoutParams(-1,-2))
         val actions=row()

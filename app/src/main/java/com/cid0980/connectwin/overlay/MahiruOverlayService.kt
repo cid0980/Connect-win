@@ -73,6 +73,7 @@ class MahiruOverlayService : Service() {
     }
 
     private val chat by lazy { ChatPanel(this,wm) }
+    private var chatHidden = false
     private lateinit var wm: WindowManager
     private var view: MahiruView? = null
     private lateinit var params: WindowManager.LayoutParams
@@ -157,14 +158,14 @@ class MahiruOverlayService : Service() {
             layout()
         }
         val line = speech.play(cue, preview)
-        if (options.getBoolean("bubbles", true)) caption.show(line, params, bounds()) else caption.hide()
+        if (!LiveChat.fullScreen && options.getBoolean("bubbles", true)) caption.show(line, params, bounds()) else caption.hide()
         v.reaction = cue
         v.mouth = 0
         dismissAt = SystemClock.elapsedRealtime() + 6500L
     }
 
     private fun reactToTouch() {
-        if (LiveChat.panelOpen || LiveChat.held) return
+        if (LiveChat.fullScreen || LiveChat.panelOpen || LiveChat.held) return
         val now = SystemClock.elapsedRealtime()
         if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || viewTesting()) return
         if (view?.reaction == Cue.WAIT && speech.playing()) return
@@ -243,6 +244,11 @@ class MahiruOverlayService : Service() {
 
     private val ticker = object : Runnable {
         override fun run() {
+            if (LiveChat.fullScreen != chatHidden) {
+                chatHidden = LiveChat.fullScreen
+                view?.visibility = if (chatHidden) View.INVISIBLE else View.VISIBLE
+                if (chatHidden) { chat.close(); caption.hide(true) }
+            }
             chat.tick()
             updateSpeech()
             view?.tick()

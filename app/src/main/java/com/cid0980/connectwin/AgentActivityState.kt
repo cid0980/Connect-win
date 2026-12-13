@@ -103,8 +103,15 @@ class AgentActivityTracker(private val defaultTtlMs: Long = 90_000L) {
 object AgentActivity {
     private val tracker = AgentActivityTracker()
 
-    fun setAgent(state: String, message: String, nowMs: Long, ttlMs: Long? = null): AgentActivityTracker.Snapshot =
-        tracker.setAgent(state, message, nowMs, ttlMs)
+    @Volatile private var progress: TaskSteps? = null
+    internal fun steps() = progress
+    @Synchronized internal fun setAgent(state: String, message: String, nowMs: Long, ttlMs: Long? = null,
+                                       steps: TaskSteps? = null): AgentActivityTracker.Snapshot {
+        val ongoing = tracker.snapshot(nowMs).state == "working"
+        val snapshot = tracker.setAgent(state, message, nowMs, ttlMs)
+        progress = if (snapshot.state == "idle") null else steps ?: progress?.takeIf { ongoing && snapshot.state == "working" }
+        return snapshot
+    }
 
     fun observeRequest(path: String, method: String, nowMs: Long) =
         tracker.observeRequest(path, method, nowMs)

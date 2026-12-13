@@ -40,6 +40,31 @@ import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
+    companion object { const val OPEN_CHAT = "com.cid0980.connectwin.OPEN_CHAT" }
+    private lateinit var selectPage: (Int) -> Unit
+    private lateinit var chatScreen: ChatScreen
+    private lateinit var chatTab: TextView
+    private var foreground = false
+    private val chatPulse = object : Runnable {
+        override fun run() {
+            if (!foreground) return
+            val count = LiveChat.replies
+            val title = if (count == 0) "Chat" else "Chat • ${minOf(count,99)}"
+            if (chatTab.text.toString() != title) chatTab.text = title
+            if (pageIndex == 2) chatScreen.refresh()
+            chatTab.postDelayed(this, 500L)
+        }
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == OPEN_CHAT) selectPage(2)
+    }
+    override fun onPause() {
+        foreground = false
+        chatTab.removeCallbacks(chatPulse)
+        if (pageIndex == 2) chatScreen.leave()
+        super.onPause()
+    }
     private lateinit var tvStatusBadge: TextView
     private lateinit var btnCopy: Button
     private lateinit var tvTunnelUrl: TextView
@@ -72,7 +97,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BridgeState.init(this)
-        pageIndex = savedInstanceState?.getInt("page") ?: 0
+        pageIndex = savedInstanceState?.getInt("page") ?: if (intent.action == OPEN_CHAT) 2 else 0
         setContentView(buildUi())
         observeState()
     }
@@ -84,6 +109,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        foreground = true
+        if (pageIndex == 2) chatScreen.enter()
+        chatPulse.run()
         refreshPermissionsUi()
     }
 
@@ -242,6 +270,16 @@ class MainActivity : AppCompatActivity() {
                 stack.addView(this)
             }
         }
+        chatScreen = ChatScreen(this) {
+            if (!OverlayPermission.has(this)) OverlayPermission.request(this)
+            else {
+                selectPage(0)
+                MahiruOverlayService.start(this, chat = true)
+                moveTaskToBack(true)
+            }
+        }
+        stack.addView(chatScreen.root, android.widget.FrameLayout.LayoutParams(fill, fill))
+        val screens = mutableListOf<View>().apply { addAll(scrolls); add(2,chatScreen.root) }
         outer.addView(stack, LinearLayout.LayoutParams(fill, 0, 1f))
         outer.addView(View(this).apply { setBackgroundColor(border) }, LinearLayout.LayoutParams(fill, dp(1)))
         val nav = LinearLayout(this).apply {
@@ -250,7 +288,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val tabs = listOf("Bridge" to R.drawable.ic_bridge, "Mahiru" to R.drawable.ic_mahiru,
-            "Access" to R.drawable.ic_access, "Settings" to R.drawable.ic_settings).map { (name, icon) ->
+            "Chat" to R.drawable.ic_chat, "Access" to R.drawable.ic_access, "Settings" to R.drawable.ic_settings).map { (name, icon) ->
             label(name, 12f, muted, true).apply {
                 gravity = Gravity.CENTER
                 setCompoundDrawablesRelativeWithIntrinsicBounds(0, icon, 0, 0)
@@ -262,6 +300,10 @@ class MainActivity : AppCompatActivity() {
         }
         fun select(index: Int) {
             if (pageIndex == 1 && index != 1) MahiruOverlayService.stopPreview()
+            if (pageIndex == 2 && index != 2) chatScreen.leave()
+            header.visibility = if (index == 2) View.GONE else View.VISIBLE
+            if (index == 2) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             pageIndex = index
             tabs.forEachIndexed { i, tab ->
                 val active = i == index
@@ -270,16 +312,19 @@ class MainActivity : AppCompatActivity() {
                 tab.background = rounded(if (!active) Color.TRANSPARENT else if (i == 1) rose else sky, 17)
                 tab.setTextColor(tint)
                 tab.compoundDrawableTintList = ColorStateList.valueOf(tint)
-                scrolls[i].visibility = if (active) View.VISIBLE else View.GONE
+                screens[i].visibility = if (active) View.VISIBLE else View.GONE
             }
+            if (index == 2 && foreground) chatScreen.enter()
         }
         tabs.forEachIndexed { i, tab -> tab.setOnClickListener {
             if (i != pageIndex) {
                 getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(tab.windowToken, 0)
                 currentFocus?.clearFocus()
                 select(i)
-            } else scrolls[i].smoothScrollTo(0, 0)
+            } else if (i == 2) chatScreen.latest() else (screens[i] as ScrollView).smoothScrollTo(0, 0)
         } }
+        chatTab = tabs[2]
+        selectPage = ::select
         select(pageIndex.coerceIn(0, tabs.lastIndex))
         outer.addView(nav)
         return outer
