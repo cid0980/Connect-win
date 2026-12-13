@@ -631,7 +631,7 @@ class BridgeAccessibilityService : AccessibilityService() {
             }
         }
         invalidateShotCache()
-        if (CallPause.active) return false
+        if (CallPause.blocked) return false
         com.cid0980.connectwin.overlay.CompanionSignals.gate.gesture(
             android.os.SystemClock.elapsedRealtime(),
             (0 until gesture.strokeCount).maxOfOrNull { gesture.getStroke(it).let { s -> s.startTime + s.duration } } ?: 0L

@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
 import androidx.core.content.ContextCompat
+import com.cid0980.connectwin.LiveChat
 import com.cid0980.connectwin.R
 
 /** Fixed 40dp controls above a uniformly scaled 300x204 transparent scene. */
@@ -115,13 +116,39 @@ class MahiruView(context: Context) : android.view.View(context) {
             else -> mode
         }
         val spoken = reaction?.title
-        val label = sizePercent?.let { "$it%" } ?: spoken ?: name.replaceFirstChar { it.uppercase() }
+        val notice = when {
+            LiveChat.replies > 0 -> "${LiveChat.replies} new"
+            LiveChat.held -> "Paused"
+            LiveChat.pending > 0 -> "${LiveChat.pending} sent"
+            else -> null
+        }
+        val label = sizePercent?.let { "$it%" } ?: notice ?: spoken ?: name.replaceFirstChar { it.uppercase() }
+        val room = width - 80*dp
+        if (LiveChat.replies>0 && android.os.SystemClock.elapsedRealtime()-LiveChat.lastReplyAt < 5000 && !LiveChat.panelOpen) {
+            paint.color=0xfffce1eb.toInt()
+            canvas.drawRoundRect(0f,42*dp,width.toFloat(),70*dp,12*dp,12*dp,paint)
+            textPaint.textSize=12*dp; textPaint.color=0xff91355c.toInt()
+            canvas.drawText("New reply",(width-textPaint.measureText("New reply"))/2,61*dp,textPaint)
+        }
+        val icon = room >= 76*dp && sizePercent == null
+        if (sizePercent == null) {
+            val x = if(icon) mid*2+10*dp else width/2f
+            paint.color = if (LiveChat.replies>0 || LiveChat.held) 0xffa12e56.toInt() else 0xff426994.toInt()
+            canvas.drawRoundRect(x-9*dp,mid-7*dp,x+9*dp,mid+6*dp,4*dp,4*dp,paint)
+            canvas.drawCircle(x-5*dp,mid+6*dp,2*dp,paint)
+            paint.color = Color.WHITE
+            for(i in -1..1) canvas.drawCircle(x+4*i*dp,mid,dp,paint)
+            if (LiveChat.replies>0) {
+                paint.color=0xffef5977.toInt();canvas.drawCircle(x+8*dp,mid-6*dp,4*dp,paint)
+            }
+            if (!icon && sizePercent==null) return
+        }
         textPaint.color = if (mode == "error" && reaction == null) 0xffb42332.toInt() else INK
         textPaint.typeface = Typeface.DEFAULT_BOLD
         textPaint.textSize = 12 * dp
-        val space = (width - 76 * dp).coerceAtLeast(1f)
+        val space = (width - (if(icon) 104 else 80) * dp).coerceAtLeast(1f)
         textPaint.textSize *= minOf(1f, space / textPaint.measureText(label).coerceAtLeast(1f))
-        canvas.drawText(label, (width - textPaint.measureText(label)) / 2,
+        canvas.drawText(label, (width - textPaint.measureText(label)) / 2 + (if(icon) 11*dp else 0f),
             mid - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
     }
 }

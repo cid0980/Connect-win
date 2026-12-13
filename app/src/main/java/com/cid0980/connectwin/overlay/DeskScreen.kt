@@ -2,6 +2,7 @@ package com.cid0980.connectwin.overlay
 
 import android.content.res.Resources
 import android.graphics.*
+import com.cid0980.connectwin.LiveChat
 import com.cid0980.connectwin.R
 import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
 import java.time.LocalDateTime
@@ -74,7 +75,13 @@ internal class DeskScreen(private val res: Resources) {
     }
     fun draw(c: Canvas, cue: Cue?, mode: String, now: Long) {
         refresh()
-        val next = select(cue, mode)
+        val next = when {
+            cue==Cue.CALL -> select(cue,mode)
+            LiveChat.held -> if (LiveChat.state()=="stopped") "Stopped" else "Paused"
+            LiveChat.replies>0 && now-LiveChat.lastReplyAt < 6000L -> "New reply"
+            now-LiveChat.lastAckAt < 2500L -> "Read"
+            else -> select(cue,mode)
+        }
         if (next != current) { old = current; current = next; since = now }
         val f = Motion.ease((now - since) / 430f)
         c.save()
@@ -89,6 +96,13 @@ internal class DeskScreen(private val res: Resources) {
         }
         if (f < 1f) layer(c,old,now,1f-f)
         layer(c,current,now,f)
+        if (LiveChat.pending>0 || LiveChat.replies>0) {
+            paint.color=if(LiveChat.replies>0) pink else yellow
+            val y=22f+2f*sin((now%2200L)*.002856f)
+            c.drawRoundRect(228f,y-12,266f,y+12,4f,4f,paint)
+            paint.color=ink;paint.strokeWidth=3f
+            c.drawLine(230f,y-10,247f,y+2,paint);c.drawLine(247f,y+2,264f,y-10,paint)
+        }
         c.restore()
     }
     private fun layer(c: Canvas, page: String, now: Long, opacity: Float) {
@@ -159,7 +173,11 @@ internal class DeskScreen(private val res: Resources) {
                 box(25f,14f,226f,118f,0xe5192141.toInt(),18f)
                 val y=56f+3*wave
                 when(page) {
-                    "Done" -> {
+                    "Paused", "Stopped" -> {
+                        box(115f,y-19,if(page=="Paused") 14f else 44f,40f,pink)
+                        if (page=="Paused") box(145f,y-19,14f,40f,pink)
+                    }
+                    "Read", "Done" -> {
                         dot(138f,y,28f,mint); paint.color=ink;paint.strokeWidth=8f
                         c.drawLine(124f,y,134f,y+10,paint);c.drawLine(134f,y+10,153f,y-10,paint)
                         for(i in 0..13) dot(42f+i*14,(p*80+i*23)%80+20,3f,palette[i%4])

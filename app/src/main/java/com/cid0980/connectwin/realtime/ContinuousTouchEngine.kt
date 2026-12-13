@@ -210,7 +210,7 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
     }
 
     private fun dispatchTick() {
-        if (com.cid0980.connectwin.CallPause.active) {
+        if (com.cid0980.connectwin.CallPause.blocked) {
             pointers.clear(); running = false; return
         }
         if (dispatching) return

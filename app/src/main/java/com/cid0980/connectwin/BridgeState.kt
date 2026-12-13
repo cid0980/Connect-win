@@ -35,7 +35,7 @@ internal fun BridgeSnapshot.copyUrl(): String? {
 }
 
 object BridgeState {
-    const val VERSION = "1.9.7"
+    const val VERSION = "1.10.0"
     const val HTTP_PORT = 8765
     private const val PREFS_NAME = "connect_win_prefs"
     private const val KEY_TOKEN = "bridge_token"
@@ -80,6 +80,7 @@ object BridgeState {
     }
 
     fun init(ctx: Context) {
+        LiveChat.init(ctx)
         val dir = File(ctx.applicationContext.filesDir, "bridge")
         if (!dir.exists()) dir.mkdirs()
         val f = File(dir, "audit.log")

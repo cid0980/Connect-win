@@ -4,6 +4,7 @@ import android.app.Notification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.cid0980.connectwin.mahiruLook
+import com.cid0980.connectwin.LiveChat
 import com.cid0980.connectwin.BridgeState
 import com.cid0980.connectwin.CallPause
 import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
@@ -49,8 +50,8 @@ class MahiruOverlayService : Service() {
         /** True while the overlay view is attached; drives the toggle button. */
         @Volatile var isRunning: Boolean = false
 
-        fun start(ctx: Context, size: Float = 0f) {
-            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("size", size)
+        fun start(ctx: Context, size: Float = 0f, chat: Boolean = false) {
+            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("size", size).putExtra("chat",chat)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
             else ctx.startService(i)
         }
@@ -71,6 +72,7 @@ class MahiruOverlayService : Service() {
         }
     }
 
+    private val chat by lazy { ChatPanel(this,wm) }
     private lateinit var wm: WindowManager
     private var view: MahiruView? = null
     private lateinit var params: WindowManager.LayoutParams
@@ -162,6 +164,7 @@ class MahiruOverlayService : Service() {
     }
 
     private fun reactToTouch() {
+        if (LiveChat.panelOpen || LiveChat.held) return
         val now = SystemClock.elapsedRealtime()
         if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || viewTesting()) return
         if (view?.reaction == Cue.WAIT && speech.playing()) return
@@ -240,6 +243,7 @@ class MahiruOverlayService : Service() {
 
     private val ticker = object : Runnable {
         override fun run() {
+            chat.tick()
             updateSpeech()
             view?.tick()
             handler.postDelayed(this, if (dismissAt > 0L) 55L else MahiruState.TICK_MS)
@@ -250,6 +254,7 @@ class MahiruOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        LiveChat.init(this)
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createChannel()
         CallPause.start(this)
@@ -265,6 +270,7 @@ class MahiruOverlayService : Service() {
             else -> {
                 startForeground(NOTIF_ID, buildNotification())
                 show()
+                if (intent?.getBooleanExtra("chat",false)==true) chat.open()
                 val preset = intent?.getFloatExtra("size", 0f) ?: 0f
                 if (preset > 0) {
                     finishPreview()
@@ -437,6 +443,7 @@ class MahiruOverlayService : Service() {
                                 else if (CallPause.active || !options.getBoolean(Cue.MINI.name, true)) v.mini = true
                                 else { say(Cue.MINI); handler.postDelayed(minimize, 1200L) }
                             }
+                            e.y < 40*dp && !resize -> if (!CallPause.active) chat.open()
                             resize -> fraction = MahiruState.nextSize(initial.toFloat() / base())
                             else -> {
                                 val now = SystemClock.elapsedRealtime()
@@ -457,6 +464,7 @@ class MahiruOverlayService : Service() {
     }
 
     private fun teardown() {
+        chat.close()
         finishPreview()
         handler.removeCallbacks(minimize)
         clearLine()

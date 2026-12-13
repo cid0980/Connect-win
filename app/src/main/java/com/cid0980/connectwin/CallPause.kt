@@ -18,6 +18,8 @@ object CallPause {
         private set
     @Volatile var generation = 0L
         private set
+    val blocked get() = active || LiveChat.held
+    val epoch get() = generation + LiveChat.generation
     private val handler by lazy { Handler(Looper.getMainLooper()) }
     private var monitor: Runnable? = null
 

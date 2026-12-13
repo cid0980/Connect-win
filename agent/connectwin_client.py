@@ -69,6 +69,10 @@ class BridgeClient:
         else:
             r = self.session.post(url, headers=headers, json=body if body is not None else {},
                                   params=params, timeout=t)
+        count = r.headers.get("X-Chat-Unread", "0")
+        state = r.headers.get("X-Automation-State", "running")
+        if state != "running" or count != "0":
+            print(f"Live Chat: {state}, {count} unread. Check GET /chat/unread before continuing.", file=sys.stderr)
         if raw:
             r.raise_for_status()
             return r.content

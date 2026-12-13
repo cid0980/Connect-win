@@ -924,6 +924,11 @@ object PhoneController {
     )
 
     private val jobs = ConcurrentHashMap<String, BgJob>()
+    private val runningCommands = ConcurrentHashMap.newKeySet<Process>()
+    fun stopBridgeJobs() {
+        runningCommands.forEach { runCatching { it.destroyForcibly() } }
+        jobs.values.forEach { runCatching { if (it.process.isAlive) it.process.destroyForcibly() } }
+    }
     private val GUARD_CRITICAL = listOf("cloudflared", "libcloudflared", "connectwin")
 
     fun checkBlastGuard(cmd: String): String? {
@@ -941,7 +946,11 @@ object PhoneController {
             .directory(workDir)
             .redirectErrorStream(true)
         val proc = pb.start()
-        val finished = proc.waitFor(timeoutSec.coerceIn(1L, 120L), TimeUnit.SECONDS)
+        runningCommands.add(proc)
+        val finished = try {
+            if (LiveChat.held) proc.destroyForcibly()
+            proc.waitFor(timeoutSec.coerceIn(1L, 120L), TimeUnit.SECONDS)
+        } finally { runningCommands.remove(proc) }
         if (!finished) {
             proc.destroyForcibly()
             return JSONObject().put("ok", false).put("error", "Timed out after ${timeoutSec}s — use /jobs/start for long commands")
@@ -983,6 +992,7 @@ object PhoneController {
             .redirectOutput(logFile)
         val proc = pb.start()
         jobs[jid] = BgJob(jid, command, proc, logFile, System.currentTimeMillis())
+        if (LiveChat.held) proc.destroyForcibly()
         return JSONObject().apply {
             put("job_id", jid)
             put("hint", "poll GET /jobs/$jid?offset=0")

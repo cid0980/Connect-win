@@ -50,7 +50,7 @@ class BridgeService : Service() {
                 return
             }
             val token = BridgeState.getOrCreateToken(ctx)
-            val snippet = "Mobile Bridge (Connect-win)\nBRIDGE_URL=$url\nBRIDGE_TOKEN=$token\nPhone task status: POST /agent/status with JSON {\"state\":\"working\"} at start and every 60s during work. Send state done only after verified success; paused for a pause or idle for cancellation/failure."
+            val snippet = "Mobile Bridge (Connect-win)\nBRIDGE_URL=$url\nBRIDGE_TOKEN=$token\nPhone task status: POST /agent/status with JSON {\"state\":\"working\"} at start and every 60s during work. Send state done only after verified success; paused for a pause or idle for cancellation/failure.\nLive Chat: inspect attention and X-Chat-Unread / X-Automation-State on responses. Check GET /chat/unread before consequential actions and regularly while working. Read messages, POST /chat/ack {\"ids\":[id]} and /chat/reply {\"text\":\"...\"}. When paused or stopped, halt work until Cid resumes locally; never resume remotely. Use X-Bridge-Token."
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Connect-win", snippet))
             Toast.makeText(ctx, "Copied URL + token", Toast.LENGTH_SHORT).show()
@@ -209,10 +209,12 @@ class BridgeService : Service() {
         val activity = AgentActivity.snapshot(SystemClock.elapsedRealtime())
         val state = when {
             CallPause.active -> "call"
+            LiveChat.held -> "hold"
             url.isNullOrBlank() -> "connecting"
             else -> activity.state
         }
         val title = when (state) {
+            "hold" -> if (LiveChat.state()=="stopped") "Automation stopped" else "Automation paused"
             "call" -> "Paused for a call"
             "connecting" -> "Connecting the bridge…"
             "working" -> "Agent at work"
@@ -221,6 +223,7 @@ class BridgeService : Service() {
             else -> "Bridge online"
         }
         val content = when (state) {
+            "hold" -> "Open Mahiru Live Chat to review and resume."
             "call" -> "Phone actions are blocked until the call ends."
             "connecting" -> "Waiting for a secure tunnel."
             "working", "paused", "done" -> activity.message
@@ -233,7 +236,7 @@ class BridgeService : Service() {
             activity.lastActionAgeMs?.let { append("\nLast action: ").append(formatAge(it)) }
         }
         val accent = when (state) {
-            "call", "paused" -> 0xFFB15877.toInt()
+            "hold", "call", "paused" -> 0xFFB15877.toInt()
             "done" -> 0xFF337D70.toInt()
             else -> 0xFF467BA3.toInt()
         }

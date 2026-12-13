@@ -74,8 +74,16 @@ class BridgeHttpServer(
         val PING_PAYLOAD = byteArrayOf(0x63, 0x77) // "cw"
     }
 
-    private fun jsonResp(status: Response.IStatus, obj: JSONObject): Response =
-        newFixedLengthResponse(status, "application/json; charset=utf-8", obj.toString())
+    private val authenticated = ThreadLocal<Boolean>()
+    private fun jsonResp(status: Response.IStatus, obj: JSONObject): Response {
+        if (authenticated.get() == true) obj.put("attention",LiveChat.attention())
+        return newFixedLengthResponse(status, "application/json; charset=utf-8", obj.toString())
+    }
+    private fun notice(r: Response): Response = r.apply {
+        addHeader("X-Chat-Unread", LiveChat.pending.toString())
+        addHeader("X-Automation-State", LiveChat.state())
+        addHeader("Cache-Control", "no-store")
+    }
 
     private fun ok(obj: JSONObject): Response = jsonResp(Response.Status.OK, obj)
 
@@ -340,32 +348,19 @@ class BridgeHttpServer(
                 BridgeState.log("AUTH_FAIL WS /ws")
                 return err(Response.Status.UNAUTHORIZED, "invalid X-Bridge-Token")
             }
+            if (LiveChat.held) return notice(err(Response.Status.CONFLICT,"USER_PAUSED"))
             if (CallPause.active) return err(Response.Status.SERVICE_UNAVAILABLE, "Paused for a call")
             return super.serve(session)
-        }
-
-        // Recovery helper for a dead AccessibilityService binding. An app cannot
-        // re-bind its own accessibility service (that needs WRITE_SECURE_SETTINGS),
-        // but it can open the exact settings screen so the operator only has to
-        // toggle one switch instead of navigating there manually.
-        if (path == "/a11y/fix" && method == Method.POST) {
-            val live = BridgeAccessibilityService.instance != null
-            if (live) {
-                return ok(JSONObject().put("ok", true).put("needed", false)
-                    .put("accessibility_live", true))
-            }
-            val i = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(i)
-            return ok(JSONObject().put("ok", true).put("needed", true)
-                .put("opened", "Settings -> Accessibility")
-                .put("instruction", "Toggle Connect-win OFF then ON. Only an on-device tap " +
-                    "can rebind the service; automation cannot do this step."))
         }
 
         // Unauthenticated local health probe
         if (path == "/health" && method == Method.GET) {
             val snap = BridgeState.snapshot.value
+            if (BridgeState.verifyToken(context,session.headers["x-bridge-token"])) {
+                val health = JSONObject().put("ok", true).put("app", "Connect-win").put("version", BridgeState.VERSION)
+                    .put("tunnel_status",snap.tunnelStatus).put("accessibility",BridgeAccessibilityService.instance != null)
+                return notice(ok(health.put("attention",LiveChat.attention())))
+            }
             return ok(JSONObject().apply {
                 put("ok", true)
                 put("app", "Connect-win")
@@ -385,6 +380,25 @@ class BridgeHttpServer(
             return err(Response.Status.UNAUTHORIZED, "invalid X-Bridge-Token")
         }
 
+        authenticated.set(true)
+        try {
+            if (path.startsWith("/chat/")) {
+                if (session.headers["x-bridge-token"] == null || session.headers["origin"] != null)
+                    return err(Response.Status.FORBIDDEN,"Chat requires a direct authenticated client")
+                return notice(try {
+                    val body = if (method == Method.POST) readJson(session) else JSONObject()
+                    ok(LiveChat.request(method.name,path,body))
+                } catch (_: Exception) { err(Response.Status.BAD_REQUEST,"Invalid chat request or inbox full") })
+            }
+            val safe = method == Method.GET && path in setOf("/status","/agent/status")
+            if (LiveChat.held && !safe && path !in setOf("/reflex/release_all","/reflex/clear")) {
+                return notice(err(Response.Status.CONFLICT,if (LiveChat.state()=="stopped") "USER_STOPPED" else "USER_PAUSED"))
+            }
+            return notice(serveAuthenticated(session,method,path))
+        } finally { authenticated.remove() }
+    }
+
+    private fun serveAuthenticated(session: IHTTPSession, method: Method, path: String): Response {
         if (CallPause.active && !(method == Method.GET && path in setOf("/status", "/agent/status")) &&
             path !in setOf("/reflex/release_all", "/reflex/clear")) {
             return err(Response.Status.SERVICE_UNAVAILABLE, "Paused for a call; retry after it ends")
@@ -452,17 +466,17 @@ class BridgeHttpServer(
 
             private fun startStream(fps: Int, maxW: Int, q: Int) {
                 stopStream()
-                val generation = CallPause.generation
-                if (CallPause.active) return
+                val generation = CallPause.epoch
+                if (CallPause.blocked) return
                 streaming = true
                 streamThread = Thread {
                     val interval = 1000L / fps
                     var lastSeq = -1L
-                    while (streaming && isOpen && !CallPause.active && generation == CallPause.generation) {
+                    while (streaming && isOpen && !CallPause.blocked && generation == CallPause.epoch) {
                         val t0 = System.currentTimeMillis()
                         try {
                             val f = grabFrame(maxW, q)
-                            if (CallPause.active || generation != CallPause.generation) break
+                            if (CallPause.blocked || generation != CallPause.epoch) break
                             if (f.source != "mediaprojection" || f.seq != lastSeq) {
                                 lastSeq = f.seq
                                 sendBinarySafe(BinaryProtocol.encodeFrame(f.seq, f.w, f.h, f.origW, f.origH, f.bytes))
@@ -521,9 +535,9 @@ class BridgeHttpServer(
                         close(WebSocketFrame.CloseCode.PolicyViolation, "token revoked", false)
                         return
                     }
-                    if (CallPause.active) {
+                    if (CallPause.blocked) {
                         stopStream()
-                        sendTextSafe(JSONObject().put("ok", false).put("error", "Paused for a call").toString())
+                        sendTextSafe(JSONObject().put("ok", false).put("error", if (LiveChat.held) "USER_PAUSED" else "Paused for a call").toString())
                         return
                     }
                     if (message.opCode == WebSocketFrame.OpCode.Binary) {
@@ -588,7 +602,7 @@ class BridgeHttpServer(
                     if (op !in setOf("ping", "capture_status", "touch_state")) {
                         com.cid0980.connectwin.overlay.MahiruActivity.record("/$op", if (result.optBoolean("ok", true)) 200 else 400)
                     }
-                    sendTextSafe(result.toString())
+                    sendTextSafe(result.put("attention", LiveChat.attention()).toString())
                 } catch (e: Exception) {
                     sendTextSafe(JSONObject().put("ok", false).put("error", e.message ?: "request failed").toString())
                 }
@@ -796,8 +810,8 @@ class BridgeHttpServer(
             val outArr = JSONArray()
             val tStart = System.currentTimeMillis()
 
-            val generation = CallPause.generation
-            fun checkCall() = check(!CallPause.active && generation == CallPause.generation) { "Batch interrupted by a call" }
+            val generation = CallPause.epoch
+            fun checkCall() = check(!CallPause.blocked && generation == CallPause.epoch) { "Batch interrupted by call or local pause" }
             require(steps.length() <= 2000) { "Batch too large" }
             for (i in 0 until steps.length()) {
                 checkCall()
@@ -988,6 +1002,25 @@ class BridgeHttpServer(
 
     private fun dispatch(session: IHTTPSession, method: Method, path: String): Response {
         // ==============================================================
+        // Recovery helper for a dead AccessibilityService binding. An app cannot
+        // re-bind its own accessibility service (that needs WRITE_SECURE_SETTINGS),
+        // but it can open the exact settings screen so the operator only has to
+        // toggle one switch instead of navigating there manually.
+        if (path == "/a11y/fix" && method == Method.POST) {
+            val live = BridgeAccessibilityService.instance != null
+            if (live) {
+                return ok(JSONObject().put("ok", true).put("needed", false)
+                    .put("accessibility_live", true))
+            }
+            val i = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(i)
+            return ok(JSONObject().put("ok", true).put("needed", true)
+                .put("opened", "Settings -> Accessibility")
+                .put("instruction", "Toggle Connect-win OFF then ON. Only an on-device tap " +
+                    "can rebind the service; automation cannot do this step."))
+        }
+
         // 1. STATUS, VITALS & AUDIT
         // ==============================================================
         if (path == "/status" && method == Method.GET) {

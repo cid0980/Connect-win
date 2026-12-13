@@ -153,7 +153,7 @@ object ReflexEngine {
     // Per-frame evaluation (called on the capture thread; keep it cheap)
     // ------------------------------------------------------------------
     fun onFrame() {
-        if (com.cid0980.connectwin.CallPause.active) return
+        if (com.cid0980.connectwin.CallPause.blocked) return
         if (!enabled) return
         val snapshot = synchronized(lock) { rules.values.filter { it.enabled } }
         if (snapshot.isEmpty()) return
@@ -236,7 +236,7 @@ object ReflexEngine {
     private fun bmpForRelease(): Bitmap? = ScreenCaptureService.frameStore.copy()
 
     private fun enqueue(r: Rule, action: JSONObject, isWatchdog: Boolean) {
-        val generation = com.cid0980.connectwin.CallPause.generation
+        val generation = com.cid0980.connectwin.CallPause.epoch
         val releaseAll = action.optBoolean("_release_all", false)
         try {
             executor.execute {
@@ -262,7 +262,7 @@ object ReflexEngine {
     }
 
     private fun enqueueNow(r: Rule, action: JSONObject, onDone: () -> Unit) {
-        val generation = com.cid0980.connectwin.CallPause.generation
+        val generation = com.cid0980.connectwin.CallPause.epoch
         try {
             executor.execute {
                 try {
@@ -350,7 +350,7 @@ object ReflexEngine {
     // Action execution (off the capture thread)
     // ------------------------------------------------------------------
     private fun guardedAction(generation: Long, action: JSONObject, normalized: Boolean) {
-        if (com.cid0980.connectwin.CallPause.active || generation != com.cid0980.connectwin.CallPause.generation) return
+        if (com.cid0980.connectwin.CallPause.blocked || generation != com.cid0980.connectwin.CallPause.epoch) return
         val svc = BridgeAccessibilityService.instance ?: return
         try {
             val (sw, sh) = svc.screenSize()

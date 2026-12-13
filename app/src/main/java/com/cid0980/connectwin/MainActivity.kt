@@ -401,8 +401,14 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         companionCard.addView(btnMahiru)
+        companionCard.addView(makeButton("Open live chat", sky, blue) {
+            if (OverlayPermission.has(this)) {
+                MahiruOverlayService.start(this, chat = true)
+                btnMahiru.text = "Hide Mahiru"
+            } else OverlayPermission.request(this)
+        })
         companionCard.addView(TextView(this).apply {
-            text = "Drag ↔ to resize or tap it to cycle sizes. Tap − to minimize, then tap the avatar to restore."
+            text = "Tap the center of Mahiru’s bar to chat. Drag ↔ to resize or tap it to cycle sizes. Tap − to minimize, then tap the avatar to restore."
             setTextColor(ink)
             textSize = 13f
             setPadding(0, dp(12), 0, dp(8))
