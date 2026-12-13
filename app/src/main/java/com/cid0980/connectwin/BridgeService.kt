@@ -99,6 +99,7 @@ class BridgeService : Service() {
             startForeground(NOTIF_ID, notif)
         }
 
+        CallPause.start(this)
         startBridgeIfNeeded()
         return START_STICKY
     }
@@ -143,6 +144,7 @@ class BridgeService : Service() {
     }
 
     private fun shutdownBridge() {
+        com.cid0980.connectwin.overlay.CompanionSignals.gate.stop()
         BridgeState.log("Bridge stopping")
         notificationHandler.removeCallbacks(notificationTicker)
         runCatching { tunnelManager?.stop() }
@@ -160,6 +162,7 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         shutdownBridge()
+        CallPause.stop(this)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -204,13 +207,13 @@ class BridgeService : Service() {
         val lastMove = activity.lastActionAgeMs?.let { "last move ${formatAge(it)}" }
             ?: activity.lastRequestAgeMs?.let { "last request ${formatAge(it)}" }
             ?: "no moves yet"
-        val title = when (activity.state) {
+        val title = if (CallPause.active) "Paused for a call" else when (activity.state) {
             "working" -> "🤖 Agent working"
             "paused" -> "⏸ Agent paused"
             "done" -> "✅ Agent finished"
             else -> "Connect-win bridge active"
         }
-        val content = when (activity.state) {
+        val content = if (CallPause.active) "New actions are blocked until the call ends." else when (activity.state) {
             "working", "paused", "done" -> "${activity.message} · $lastMove"
             else -> tunnelLine
         }

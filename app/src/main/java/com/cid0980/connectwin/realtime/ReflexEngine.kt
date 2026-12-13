@@ -153,6 +153,7 @@ object ReflexEngine {
     // Per-frame evaluation (called on the capture thread; keep it cheap)
     // ------------------------------------------------------------------
     fun onFrame() {
+        if (com.cid0980.connectwin.CallPause.active) return
         if (!enabled) return
         val snapshot = synchronized(lock) { rules.values.filter { it.enabled } }
         if (snapshot.isEmpty()) return
@@ -235,11 +236,12 @@ object ReflexEngine {
     private fun bmpForRelease(): Bitmap? = ScreenCaptureService.frameStore.copy()
 
     private fun enqueue(r: Rule, action: JSONObject, isWatchdog: Boolean) {
+        val generation = com.cid0980.connectwin.CallPause.generation
         val releaseAll = action.optBoolean("_release_all", false)
         try {
             executor.execute {
                 try {
-                    if (releaseAll) releaseAllPointers() else runAction(action, r.normalized)
+                    if (releaseAll) releaseAllPointers() else guardedAction(generation, action, r.normalized)
                     if (isWatchdog) watchdogReleaseCount.incrementAndGet()
                     else releaseCount.incrementAndGet()
                 } catch (t: Throwable) {
@@ -254,16 +256,17 @@ object ReflexEngine {
             // Executor rejected the release: do not silently lose it, because a lost
             // release leaves a finger down. Try once on the calling thread.
             runCatching {
-                if (releaseAll) releaseAllPointers() else runAction(action, r.normalized)
+                if (releaseAll) releaseAllPointers() else guardedAction(generation, action, r.normalized)
             }
         }
     }
 
     private fun enqueueNow(r: Rule, action: JSONObject, onDone: () -> Unit) {
+        val generation = com.cid0980.connectwin.CallPause.generation
         try {
             executor.execute {
                 try {
-                    runAction(action, r.normalized)
+                    guardedAction(generation, action, r.normalized)
                 } finally {
                     onDone()
                 }
@@ -346,7 +349,8 @@ object ReflexEngine {
     // ------------------------------------------------------------------
     // Action execution (off the capture thread)
     // ------------------------------------------------------------------
-    private fun runAction(action: JSONObject, normalized: Boolean) {
+    private fun guardedAction(generation: Long, action: JSONObject, normalized: Boolean) {
+        if (com.cid0980.connectwin.CallPause.active || generation != com.cid0980.connectwin.CallPause.generation) return
         val svc = BridgeAccessibilityService.instance ?: return
         try {
             val (sw, sh) = svc.screenSize()

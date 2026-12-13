@@ -1,6 +1,10 @@
 package com.cid0980.connectwin.overlay
 
 import android.app.Notification
+import com.cid0980.connectwin.BridgeState
+import com.cid0980.connectwin.CallPause
+import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
+import android.os.SystemClock
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -48,6 +52,11 @@ class MahiruOverlayService : Service() {
             else ctx.startService(i)
         }
 
+        fun preview(ctx: Context, cue: Cue) {
+            ctx.startForegroundService(Intent(ctx, MahiruOverlayService::class.java)
+                .setAction(ACTION_SHOW).putExtra("preview", cue.name))
+        }
+
         fun stop(ctx: Context) {
             ctx.startService(Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_HIDE))
         }
@@ -61,10 +70,131 @@ class MahiruOverlayService : Service() {
     private var fraction = 0.32f
     private val dp get() = resources.displayMetrics.density
 
+    private val options by lazy { getSharedPreferences("mahiru_voice", MODE_PRIVATE) }
+    private val speech by lazy { MahiruSpeech(this) }
+    private val caption by lazy { SpeechBubble(this, wm) }
+    private val gate = CompanionSignals.gate
+    private var lastDone = gate.completedAt
+    private var lastStart = gate.startedAt
+    private var lastGreeting = -30_000L
+    private var wasPaused = false
+    private var wasRinging = false
+    private var dismissAt = 0L
+    private var lastTap = -5000L
+    private var sleepAt = SystemClock.elapsedRealtime() + 25_000L
+    private var lastSleep = -300_000L
+    private var lastError = -30_000L
+    private var checkBatteryAt = 0L
+    private var warned = false
+    private var awayAt = -1L
+    private val power by lazy { getSystemService(android.os.PowerManager::class.java) }
+    private val lock by lazy { getSystemService(android.app.KeyguardManager::class.java) }
+    private val battery by lazy { getSystemService(android.os.BatteryManager::class.java) }
+    private val minimize = Runnable { view?.mini = true; layout(); save() }
+
+    private fun clearLine() {
+        caption.hide()
+        speech.stop()
+        view?.mouth = 0
+        view?.reaction = null
+        dismissAt = 0L
+    }
+
+    private fun say(cue: Cue, preview: Boolean = false) {
+        val v = view ?: return
+        if (CallPause.active && (cue != Cue.CALL || preview)) return
+        if (!preview && (!options.getBoolean(cue.name, true) || v.testing)) return
+        if (preview || cue == Cue.RESTORE) {
+            handler.removeCallbacks(minimize)
+            v.endTest()
+            v.mini = false
+            layout()
+        }
+        val line = speech.play(cue, preview)
+        if (options.getBoolean("bubbles", true)) caption.show(line, params, bounds()) else caption.hide()
+        v.reaction = cue
+        v.mouth = 0
+        dismissAt = SystemClock.elapsedRealtime() + 6500L
+    }
+
+    private fun reactToTouch() {
+        val now = SystemClock.elapsedRealtime()
+        if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || view?.testing == true) return
+        if (view?.reaction == Cue.WAIT && speech.playing()) return
+        when (gate.touch(now)) {
+            ReactionGate.Hint.WAIT -> say(Cue.WAIT)
+            ReactionGate.Hint.REPEAT -> say(Cue.REPEAT)
+            null -> Unit
+        }
+    }
+
+    private fun updateSpeech() {
+        val now = SystemClock.elapsedRealtime()
+        val paused = CallPause.active
+        val ring = CallPause.ringing
+        val interactive = power.isInteractive && !lock.isKeyguardLocked
+        if (paused != wasPaused || ring != wasRinging) {
+            clearLine()
+            if (paused) {
+                handler.removeCallbacks(minimize)
+                view?.endTest()
+                if (ring) say(Cue.CALL)
+                else if (options.getBoolean(Cue.CALL.name, true)) view?.reaction = Cue.CALL
+            } else if (wasPaused && interactive) say(Cue.BACK)
+            wasPaused = paused
+            wasRinging = ring
+        }
+        val done = gate.completedAt
+        val start = gate.startedAt
+        if (!interactive) {
+            if (awayAt < 0) awayAt = now
+            if (!paused && dismissAt > 0) clearLine()
+        } else if (awayAt >= 0) {
+            if (now - awayAt >= 900_000L && !paused && !gate.busy(now) && dismissAt == 0L) say(Cue.WELCOME)
+            awayAt = -1L
+            sleepAt = now + 25_000L
+        }
+        if (!paused && interactive) {
+            when {
+                done != lastDone && now - done in 0..5000 && !gate.busy(now) -> say(Cue.DONE)
+                start != lastStart && now - start in 0..2000 && gate.busy(now) && now - lastGreeting >= 30_000L -> {
+                    say(Cue.START)
+                    lastGreeting = now
+                }
+            }
+            if (gate.busy(now) || dismissAt != 0L && view?.reaction != Cue.SLEEP) sleepAt = now + 25_000L
+            if (now >= checkBatteryAt && dismissAt == 0L && !viewTesting()) {
+                checkBatteryAt = now + 60_000L
+                val charge = battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                if (charge >= 20 || battery.isCharging) warned = false
+                else if (charge in 0..15 && !warned) { warned = true; say(Cue.BATTERY) }
+            }
+            if (now >= sleepAt && dismissAt == 0L && !viewTesting() && view?.mini != true) {
+                sleepAt = Long.MAX_VALUE
+                if (now - lastSleep >= 300_000L) { say(Cue.SLEEP); lastSleep = now }
+            }
+        }
+        lastDone = done
+        lastStart = start
+        if (dismissAt > 0L) {
+            if (!options.getBoolean("bubbles", true)) caption.hide()
+            if (now >= dismissAt && !speech.playing()) {
+                clearLine()
+                if (paused && options.getBoolean(Cue.CALL.name, true)) view?.reaction = Cue.CALL
+            } else {
+                speech.sync()
+                view?.mouth = speech.mouth()
+            }
+        }
+    }
+
+    private fun viewTesting() = view?.testing == true
+
     private val ticker = object : Runnable {
         override fun run() {
+            updateSpeech()
             view?.tick()
-            handler.postDelayed(this, MahiruState.TICK_MS)
+            handler.postDelayed(this, if (dismissAt > 0L) 55L else MahiruState.TICK_MS)
         }
     }
 
@@ -74,6 +204,7 @@ class MahiruOverlayService : Service() {
         super.onCreate()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         createChannel()
+        CallPause.start(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -89,12 +220,16 @@ class MahiruOverlayService : Service() {
                 val preset = intent?.getFloatExtra("size", 0f) ?: 0f
                 val demo = intent?.getBooleanExtra("demo", false) == true
                 if (preset > 0 || demo) {
+                    handler.removeCallbacks(minimize)
                     view?.mini = false
                     if (preset > 0) fraction = preset
                     layout()
                     save()
                 }
-                if (demo) view?.testPoses()
+                if (demo) { clearLine(); view?.testPoses() }
+                intent?.getStringExtra("preview")?.let { key ->
+                    Cue.values().firstOrNull { it.name == key }?.let { say(it, true) }
+                }
                 handler.removeCallbacks(ticker)
                 handler.post(ticker)
             }
@@ -142,6 +277,7 @@ class MahiruOverlayService : Service() {
             // NOT_TOUCH_MODAL so the rest of the screen still works
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -153,6 +289,15 @@ class MahiruOverlayService : Service() {
         val v = MahiruView(this)
         v.mini = prefs.getBoolean("mini", false)
         v.stateProvider = { MahiruActivity.state }
+        v.onModeChange = { mode ->
+            val now = SystemClock.elapsedRealtime()
+            sleepAt = now + 25_000L
+            if (mode == "error" && now - lastError > 30_000L && !CallPause.active &&
+                power.isInteractive && !lock.isKeyguardLocked && now - lastDone > 3000L) {
+                say(Cue.ERROR)
+                lastError = now
+            }
+        }
         attachDrag(v)
         view = v
         layout()
@@ -182,6 +327,7 @@ class MahiruOverlayService : Service() {
         params.x = params.x.coerceIn(area.left, maxOf(area.left, area.right - w))
         params.y = params.y.coerceIn(area.top, maxOf(area.top, area.bottom - params.height))
         if (v.isAttachedToWindow) wm.updateViewLayout(v, params)
+        if (dismissAt > 0L) caption.place(params, area)
         v.invalidate()
     }
 
@@ -209,6 +355,8 @@ class MahiruOverlayService : Service() {
         }
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
+                // Single outside-down notification only. Never consume the user's touch.
+                MotionEvent.ACTION_OUTSIDE -> { reactToTouch(); return@setOnTouchListener false }
                 MotionEvent.ACTION_DOWN -> {
                     area = bounds()
                     x = e.rawX; y = e.rawY; left = params.x; top = params.y
@@ -237,8 +385,21 @@ class MahiruOverlayService : Service() {
                     v.sizePercent = null
                     if (!pinch && !moved && e.actionMasked == MotionEvent.ACTION_UP) {
                         when {
-                            v.mini || hide -> v.mini = !v.mini
+                            v.mini -> { v.mini = false; layout(area); say(Cue.RESTORE) }
+                            hide -> {
+                                handler.removeCallbacks(minimize)
+                                if (CallPause.active || v.testing || !options.getBoolean(Cue.MINI.name, true)) v.mini = true
+                                else { say(Cue.MINI); handler.postDelayed(minimize, 1200L) }
+                            }
                             resize -> fraction = MahiruState.nextSize(initial.toFloat() / base())
+                            else -> {
+                                val now = SystemClock.elapsedRealtime()
+                                if (!gate.injected(now) && now - lastTap >= 4000L && e.y >= 40*dp) {
+                                    lastTap = now
+                                    sleepAt = now + 25_000L
+                                    say(Cue.TAP)
+                                }
+                            }
                         }
                     }
                     layout(area)
@@ -250,6 +411,8 @@ class MahiruOverlayService : Service() {
     }
 
     private fun teardown() {
+        handler.removeCallbacks(minimize)
+        clearLine()
         handler.removeCallbacks(ticker)
         view?.let {
             try { wm.removeViewImmediate(it) } catch (_: Exception) {}
@@ -263,6 +426,7 @@ class MahiruOverlayService : Service() {
 
     override fun onDestroy() {
         teardown()
+        CallPause.stop(this)
         super.onDestroy()
     }
 }

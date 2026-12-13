@@ -307,6 +307,77 @@ class MainActivity : AppCompatActivity() {
             }
         })
         root.addView(connCard)
+        val voice = getSharedPreferences("mahiru_voice", MODE_PRIVATE)
+        val voiceCard = makeCard(Color.parseColor("#A78BFA"))
+        voiceCard.addView(TextView(this).apply {
+            text = "Mahiru · Offline voice"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        voiceCard.addView(RadioGroup(this).apply {
+            for ((key, title) in listOf("en" to "English", "ja" to "Japanese", "off" to "Mute voice")) {
+                addView(RadioButton(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    text = title
+                    setTextColor(Color.WHITE)
+                    isChecked = voice.getString("language", "en") == key
+                    setOnClickListener { voice.edit().putString("language", key).apply() }
+                })
+            }
+        })
+        val volumeLabel = TextView(this).apply { setTextColor(Color.WHITE) }
+        voiceCard.addView(volumeLabel)
+        voiceCard.addView(android.widget.SeekBar(this).apply {
+            max = 100
+            progress = voice.getInt("volume", 65)
+            volumeLabel.text = "Voice volume · $progress%"
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) {}
+                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, user: Boolean) {
+                    volumeLabel.text = "Voice volume · $value%"
+                    voice.edit().putInt("volume", value).apply()
+                }
+            })
+        })
+        fun reactionSwitch(key: String, caption: String) = Switch(this).apply {
+            text = caption
+            setTextColor(Color.WHITE)
+            minimumHeight = dp(48)
+            isChecked = voice.getBoolean(key, true)
+            setOnCheckedChangeListener { _, on -> voice.edit().putBoolean(key, on).apply() }
+        }
+        voiceCard.addView(reactionSwitch("bubbles", "English speech bubbles"))
+        val cues = com.cid0980.connectwin.overlay.MahiruSpeech.Cue.values()
+        val reactions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            for (cue in cues) addView(reactionSwitch(cue.name, cue.title))
+        }
+        voiceCard.addView(makeButton("Choose automatic reactions", "#334155", "#FFFFFF") {
+            reactions.visibility = if (reactions.visibility == View.GONE) View.VISIBLE else View.GONE
+        })
+        voiceCard.addView(reactions)
+        val picker = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                cues.mapIndexed { index, cue -> "${index + 1} · ${cue.title}" })
+            minimumHeight = dp(48)
+            setBackgroundColor(Color.parseColor("#EDE9FE"))
+        }
+        voiceCard.addView(picker)
+        voiceCard.addView(makeButton("Preview selected reaction", "#C4B5FD") {
+            if (OverlayPermission.has(this)) {
+                MahiruOverlayService.preview(this, cues[picker.selectedItemPosition.coerceAtLeast(0)])
+                btnMahiru.text = "Hide Mahiru"
+            } else OverlayPermission.request(this)
+        })
+        voiceCard.addView(TextView(this).apply {
+            text = "Mute with bubbles on for text only. Silent mode and Do Not Disturb silence the voice. Call pausing stays on even if reactions are disabled."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+        })
+        root.addView(voiceCard)
 
         // Local, best-effort monitor; no conversation content is saved or transmitted.
         val arenaCard = makeCard(Color.parseColor("#A78BFA"))

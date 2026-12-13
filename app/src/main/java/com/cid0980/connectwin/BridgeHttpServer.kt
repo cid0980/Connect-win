@@ -1,6 +1,7 @@
 package com.cid0980.connectwin
 
 import android.content.Context
+import com.cid0980.connectwin.overlay.CompanionSignals
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
@@ -339,6 +340,7 @@ class BridgeHttpServer(
                 BridgeState.log("AUTH_FAIL WS /ws")
                 return err(Response.Status.UNAUTHORIZED, "invalid X-Bridge-Token")
             }
+            if (CallPause.active) return err(Response.Status.SERVICE_UNAVAILABLE, "Paused for a call")
             return super.serve(session)
         }
 
@@ -383,8 +385,16 @@ class BridgeHttpServer(
             return err(Response.Status.UNAUTHORIZED, "invalid X-Bridge-Token")
         }
 
+        if (CallPause.active && !(method == Method.GET && path in setOf("/status", "/agent/status")) &&
+            path !in setOf("/reflex/release_all", "/reflex/clear")) {
+            return err(Response.Status.SERVICE_UNAVAILABLE, "Paused for a call; retry after it ends")
+        }
         BridgeState.incrementRequests()
         AgentActivity.observeRequest(path, method.name, SystemClock.elapsedRealtime())
+        if (method == Method.POST && ((path.startsWith("/gui/") && path != "/gui/screenshot") ||
+            path in setOf("/ui/click", "/ui/set-text", "/apps/launch", "/apps/intent", "/run"))) {
+            CompanionSignals.gate.action(SystemClock.elapsedRealtime())
+        }
         val t0 = System.currentTimeMillis()
 
         val response = try {
@@ -442,14 +452,17 @@ class BridgeHttpServer(
 
             private fun startStream(fps: Int, maxW: Int, q: Int) {
                 stopStream()
+                val generation = CallPause.generation
+                if (CallPause.active) return
                 streaming = true
                 streamThread = Thread {
                     val interval = 1000L / fps
                     var lastSeq = -1L
-                    while (streaming && isOpen) {
+                    while (streaming && isOpen && !CallPause.active && generation == CallPause.generation) {
                         val t0 = System.currentTimeMillis()
                         try {
                             val f = grabFrame(maxW, q)
+                            if (CallPause.active || generation != CallPause.generation) break
                             if (f.source != "mediaprojection" || f.seq != lastSeq) {
                                 lastSeq = f.seq
                                 sendBinarySafe(BinaryProtocol.encodeFrame(f.seq, f.w, f.h, f.origW, f.origH, f.bytes))
@@ -506,6 +519,11 @@ class BridgeHttpServer(
                 try {
                     if (!BridgeState.verifyToken(context, token)) {
                         close(WebSocketFrame.CloseCode.PolicyViolation, "token revoked", false)
+                        return
+                    }
+                    if (CallPause.active) {
+                        stopStream()
+                        sendTextSafe(JSONObject().put("ok", false).put("error", "Paused for a call").toString())
                         return
                     }
                     if (message.opCode == WebSocketFrame.OpCode.Binary) {
@@ -778,14 +796,11 @@ class BridgeHttpServer(
             val outArr = JSONArray()
             val tStart = System.currentTimeMillis()
 
-            var i = 0
-            var iterations = 0
-            val maxIterations = 2000
-            while (i < steps.length()) {
-                if (++iterations > maxIterations) {
-                    outArr.put(JSONObject().put("ok", false).put("error", "batch exceeded $maxIterations steps (repeat runaway)"))
-                    break
-                }
+            val generation = CallPause.generation
+            fun checkCall() = check(!CallPause.active && generation == CallPause.generation) { "Batch interrupted by a call" }
+            require(steps.length() <= 2000) { "Batch too large" }
+            for (i in 0 until steps.length()) {
+                checkCall()
                 val st = steps.getJSONObject(i)
                 val op = st.optString("op", "").lowercase()
                 val stStart = System.currentTimeMillis()
@@ -928,6 +943,7 @@ class BridgeHttpServer(
                         }
                         else -> throw IllegalArgumentException("Unknown batch op: $op")
                     }
+                    checkCall()
                     stepRes.put("i", i)
                     stepRes.put("op", op)
                     stepRes.put("ms", System.currentTimeMillis() - stStart)
@@ -942,7 +958,7 @@ class BridgeHttpServer(
                             st.optLong("repeat_max_ms", 15_000L).coerceIn(100L, 120_000L)
                         var n = 1
                         while (n < reps.coerceAtMost(500) && System.currentTimeMillis() < deadline) {
-                            val t1 = System.currentTimeMillis()
+                            checkCall()
                             executeRepeatStep(st, op)
                             n++
                             if (st.has("repeat_gap_ms")) Thread.sleep(st.optLong("repeat_gap_ms").coerceIn(0L, 5000L))
@@ -989,6 +1005,7 @@ class BridgeHttpServer(
                 put("permissions", PhoneController.permissionsStatus(context))
                 put("device", PhoneController.deviceStatus(context))
                 put("notifications_active", BridgeNotificationService.instance?.listNotificationsJson(false)?.optInt("active_count", 0) ?: 0)
+                put("call_paused", CallPause.active)
                 put("agent_activity", activityJson(AgentActivity.snapshot(SystemClock.elapsedRealtime())))
                 put("capture", captureStatusJson())
             })
@@ -1004,7 +1021,13 @@ class BridgeHttpServer(
             val state = b.optString("state", "working")
             val message = b.optString("message", "")
             val ttl = if (b.has("ttl_ms")) b.optLong("ttl_ms") else null
-            val snap = AgentActivity.setAgent(state, message, SystemClock.elapsedRealtime(), ttl)
+            val now = SystemClock.elapsedRealtime()
+            val snap = AgentActivity.setAgent(state, message, now, ttl)
+            when (snap.state) {
+                "working" -> CompanionSignals.gate.action(now, (snap.expiresInSeconds ?: 6) * 1000L)
+                "done" -> CompanionSignals.complete(now)
+                else -> CompanionSignals.gate.stop()
+            }
             BridgeState.log("AGENT ${snap.state}: ${snap.message}")
             return ok(JSONObject().put("ok", true).put("activity", activityJson(snap)))
         }
@@ -1625,6 +1648,7 @@ class BridgeHttpServer(
         // Explicit end-of-task notification: works without the Arena page being visible.
         // The existing bridge authentication applies; no chat content is accepted or stored.
         if (path == "/phone/notify-complete" && method == Method.POST) {
+            CompanionSignals.complete(SystemClock.elapsedRealtime())
             val enabled = ArenaCompletionMonitor.enabled(context)
             val posted = enabled && ArenaCompletionMonitor.notify(context, direct = true)
             return ok(JSONObject().put("ok", posted).put("posted", posted)

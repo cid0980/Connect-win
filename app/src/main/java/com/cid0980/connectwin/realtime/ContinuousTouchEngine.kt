@@ -210,6 +210,9 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
     }
 
     private fun dispatchTick() {
+        if (com.cid0980.connectwin.CallPause.active) {
+            pointers.clear(); running = false; return
+        }
         if (dispatching) return
         if (pointers.isEmpty()) { running = false; return }
 
@@ -247,6 +250,7 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
 
         dispatching = true
         (service as? com.cid0980.connectwin.BridgeAccessibilityService)?.invalidateShotCache()
+        com.cid0980.connectwin.overlay.CompanionSignals.gate.gesture(android.os.SystemClock.elapsedRealtime(), dur.toLong())
         val ok = service.dispatchGesture(builder.build(), object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 handler.post { onTickDone(true) }

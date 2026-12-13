@@ -55,6 +55,12 @@ class MahiruView(context: Context) : android.view.View(context) {
     private val dp = resources.displayMetrics.density
     var sizePercent: Int? = null
     private var pose: String? = null
+    val testing get() = pose != null
+    private val art = ReactionArt(resources)
+    private var since = 0L
+    var mouth = 0
+    var reaction: MahiruSpeech.Cue? = null
+        set(value) { field = value; since = android.os.SystemClock.elapsedRealtime(); invalidate() }
     private var demoIndex = 0
     private val advance = object : Runnable {
         override fun run() {
@@ -66,6 +72,12 @@ class MahiruView(context: Context) : android.view.View(context) {
             }
             postInvalidateOnAnimation()
         }
+    }
+
+    fun endTest() {
+        removeCallbacks(advance)
+        keepScreenOn = false
+        pose = null
     }
 
     fun testPoses() {
@@ -124,9 +136,18 @@ class MahiruView(context: Context) : android.view.View(context) {
         canvas.save()
         canvas.translate(0f, height - scale * MahiruState.CANVAS_H)
         canvas.scale(scale, scale)
+        val speaking = reaction
+        if (speaking != null && pose == null) {
+            val age = android.os.SystemClock.elapsedRealtime() - since
+            art.draw(canvas, speaking, age, mouth)
+            if (age < 6500) postInvalidateDelayed(33)
+            canvas.restore()
+            drawBubble(canvas)
+            return
+        }
         drawScene(canvas, now)
-        if (pose == null) drawExtras(canvas, now)
-        val active = pose ?: MahiruState.frameFor(mode, now, lastEventTs)
+        if (pose == null && reaction == null) drawExtras(canvas, now)
+        val active = reactionFrame(now)
         if (active.startsWith("busy") || active == "error" || active == "sleepy") {
             val message = when (active) {
                 "busy_a" -> "> _"
@@ -144,8 +165,10 @@ class MahiruView(context: Context) : android.view.View(context) {
         drawBubble(canvas)
     }
 
+    private fun reactionFrame(now: Long) = pose ?: MahiruState.frameFor(mode, now, lastEventTs)
+
     private fun drawScene(canvas: Canvas, now: Long) {
-        val want = pose ?: MahiruState.frameFor(mode, now, lastEventTs)
+        val want = reactionFrame(now)
         val d = frames[want] ?: frames["idle"]
 
         val shiver = MahiruState.shiverOffset(pose ?: mode, now)
@@ -264,7 +287,8 @@ class MahiruView(context: Context) : android.view.View(context) {
             }
             else -> pose.orEmpty()
         }
-        val label = sizePercent?.let { "$it%" } ?: name.replaceFirstChar { it.uppercase() }
+        val spoken = if (pose == null) reaction?.title else null
+        val label = sizePercent?.let { "$it%" } ?: spoken ?: name.replaceFirstChar { it.uppercase() }
         textPaint.color = if (mode == "error" && pose == null) 0xffb42332.toInt() else INK
         textPaint.typeface = Typeface.DEFAULT_BOLD
         textPaint.textSize = 12 * dp
