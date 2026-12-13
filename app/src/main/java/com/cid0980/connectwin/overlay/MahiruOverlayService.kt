@@ -41,6 +41,10 @@ import androidx.core.app.NotificationCompat
 class MahiruOverlayService : Service() {
 
     companion object {
+        // Both callbacks run on the main thread. Do not retain the MotionEvent.
+        private var onAppDown: ((MotionEvent) -> Unit)? = null
+        fun appDown(event: MotionEvent) { onAppDown?.invoke(event) }
+
         private const val CHANNEL_ID = "mahiru_overlay"
         private const val NOTIF_ID = 4011
 
@@ -166,11 +170,13 @@ class MahiruOverlayService : Service() {
 
     // Outside events can be synthetic. Never infer a finger just from a busy task.
     private fun physicalFinger(e: MotionEvent): Boolean {
-        if (e.deviceId <= 0 || e.pointerCount == 0 ||
-            e.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER ||
-            !e.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)) return false
-        val device = e.device ?: return false
-        return !device.isVirtual && device.supportsSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)
+        if (e.pointerCount == 0 || e.deviceId <= 0) return false
+        val source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        val device = e.device
+        val tool = e.getToolType(0)
+        return gate.isPhysical(e.deviceId, e.isFromSource(source), device?.isVirtual,
+            tool == MotionEvent.TOOL_TYPE_FINGER, tool == MotionEvent.TOOL_TYPE_UNKNOWN,
+            device?.supportsSource(source) == true)
     }
 
     private fun reactToTouch(e: MotionEvent) {
@@ -178,7 +184,7 @@ class MahiruOverlayService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || viewTesting()) return
         if (view?.reaction == Cue.WAIT && speech.playing()) return
-        when (gate.touch(now, SystemClock.uptimeMillis() - e.eventTime, physicalFinger(e))) {
+        when (gate.touch(now, SystemClock.uptimeMillis() - e.eventTime, physicalFinger(e), e.downTime)) {
             ReactionGate.Hint.WAIT -> say(Cue.WAIT)
             ReactionGate.Hint.REPEAT -> say(Cue.REPEAT)
             null -> Unit
@@ -368,6 +374,7 @@ class MahiruOverlayService : Service() {
         view = v
         layout()
         wm.addView(v, params)
+        onAppDown = ::reactToTouch
         isRunning = true
     }
 
@@ -489,6 +496,7 @@ class MahiruOverlayService : Service() {
             try { wm.removeViewImmediate(it) } catch (_: Exception) {}
         }
         view = null
+        onAppDown = null
         isRunning = false
         // stopForeground(Boolean) was removed in API 30; the Int form is the
         // one to use and minSdk here is 30.

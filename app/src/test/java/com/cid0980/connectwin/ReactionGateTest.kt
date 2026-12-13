@@ -93,4 +93,22 @@ class ReactionGateTest {
         gate.working(3600, 90000)
         assertNull(gate.touch(5500, 0, true))
     }
+    @Test fun physicalScreenWithRedactedToolStillCounts() {
+        val g = ReactionGate()
+        assertTrue(g.isPhysical(3, true, false, false, true, true))
+        assertTrue(g.isPhysical(3, true, null, true, false, false))
+        assertFalse(g.isPhysical(-1, true, false, true, false, true))
+        assertFalse(g.isPhysical(0, true, null, false, true, false))
+        assertFalse(g.isPhysical(3, true, true, true, false, true))
+        assertFalse(g.isPhysical(3, false, false, true, false, true))
+        assertFalse(g.isPhysical(3, true, null, false, true, false))
+    }
+    @Test fun outsideAndActivitySeeOneTouch() {
+        val g = ReactionGate()
+        g.gesture(100, 1400)
+        assertNull(g.touch(110, 0, false, 101))
+        assertEquals(ReactionGate.Hint.WAIT, g.touch(250, 0, true, 240))
+        assertNull(g.touch(255, 5, true, 240))
+        assertEquals(mapOf("physical" to 1L, "unconfirmed" to 1L, "hints" to 1L), g.counts())
+    }
 }

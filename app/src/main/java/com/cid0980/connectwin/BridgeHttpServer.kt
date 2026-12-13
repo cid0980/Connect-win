@@ -1047,6 +1047,7 @@ class BridgeHttpServer(
 
         if (path == "/agent/status" && method == Method.GET) {
             return ok(JSONObject().put("ok", true)
+                .put("touch_checks", JSONObject(CompanionSignals.gate.counts()))
                 .put("activity", activityJson(AgentActivity.snapshot(SystemClock.elapsedRealtime()))))
         }
 

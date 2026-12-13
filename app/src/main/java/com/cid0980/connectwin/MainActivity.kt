@@ -55,6 +55,15 @@ class MainActivity : AppCompatActivity() {
             chatTab.postDelayed(this, 500L)
         }
     }
+    // Some phones filter outside notifications. Observe the original event
+    // in our window too, without stealing it from buttons or scroll views.
+    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && pageIndex != 2) {
+            MahiruOverlayService.appDown(event)
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == OPEN_CHAT) selectPage(2)

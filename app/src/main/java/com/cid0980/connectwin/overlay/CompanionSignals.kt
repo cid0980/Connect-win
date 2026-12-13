@@ -2,6 +2,20 @@ package com.cid0980.connectwin.overlay
 
 /** Only monotonic times, never coordinates or screen content. */
 class ReactionGate {
+    // Session counters only; no raw events, identifiers, locations or app names.
+    private var physical = 0L
+    private var unconfirmed = 0L
+    private var hints = 0L
+    private var lastDown = -1L
+    @Synchronized fun counts() = mapOf("physical" to physical, "unconfirmed" to unconfirmed, "hints" to hints)
+
+    // Android can redact the tool on ACTION_OUTSIDE. A non-virtual touchscreen
+    // is still positive evidence. Never infer a user from a cancelled swipe.
+    fun isPhysical(id: Int, touchscreen: Boolean, virtual: Boolean?, finger: Boolean,
+                   unknownTool: Boolean, hardwareScreen: Boolean): Boolean =
+        id > 0 && touchscreen && virtual != true &&
+            (finger || (unknownTool && virtual == false && hardwareScreen))
+
     private var controlAt = -1L
     private var controlUntil = 0L
     private var nextHint = 0L
@@ -46,11 +60,17 @@ class ReactionGate {
 
     enum class Hint { WAIT, REPEAT }
     @Synchronized fun busy(now: Long) = now < recentUntil
-    @Synchronized fun touch(now: Long, ageMs: Long, physicalFinger: Boolean): Hint? {
+    @Synchronized fun touch(now: Long, ageMs: Long, physicalFinger: Boolean, down: Long = -1L): Hint? {
         // Ignore ambiguous devices and notifications queued behind a busy UI thread.
-        if (!physicalFinger || ageMs !in 0L..350L || controlAt < 0L) return null
+        if (ageMs !in 0L..350L || controlAt < 0L) return null
         val at = now - ageMs
-        if (at < controlAt || now >= controlUntil || at < nextHint) return null
+        if (at < controlAt || now >= controlUntil) return null
+        if (!physicalFinger) { unconfirmed++; return null }
+        if (down >= 0 && down == lastDown) return null
+        lastDown = down
+        physical++
+        if (at < nextHint) return null
+        hints++
         val repeat = now - lastHint < 30_000L
         lastHint = now
         nextHint = now + if (repeat) 20_000L else 4500L
