@@ -10,34 +10,34 @@ import com.cid0980.connectwin.R
 
 /** All calls on the main thread. Voice is local and never raises system volume. */
 class MahiruSpeech(private val context: Context) {
-    enum class Cue(val title: String, val text: String, val art: Int, val x: Int, val y: Int,
+    enum class Cue(val title: String, val text: String, val art: Int,
                    val handX: Int, val handY: Int, val en: Int, val ja: Int) {
         START("Starting", "Leave it to me, Cid. I’ll take care of everything.",
-            R.drawable.cue_01, 925, 370, 700, 491, R.raw.en_01_start, R.raw.ja_01_start),
+            R.drawable.cue_01, 700, 491, R.raw.en_01_start, R.raw.ja_01_start),
         WAIT("Please wait", "Um… could you let me use your phone for a little while? I’m still working.",
-            R.drawable.cue_02, 924, 376, 701, 520, R.raw.en_02_wait, R.raw.ja_02_wait),
+            R.drawable.cue_02, 701, 520, R.raw.en_02_wait, R.raw.ja_02_wait),
         REPEAT("Interrupted", "Cid… you’re making this a little difficult for me, you know?",
-            R.drawable.cue_03, 921, 370, 861, 661, R.raw.en_03_repeated, R.raw.ja_03_repeated),
+            R.drawable.cue_03, 861, 661, R.raw.en_03_repeated, R.raw.ja_03_repeated),
         TAP("Tapped", "Hmm? Is there something you need?",
-            R.drawable.cue_04, 921, 376, 807, 477, R.raw.en_04_tap, R.raw.ja_04_tap),
+            R.drawable.cue_04, 807, 477, R.raw.en_04_tap, R.raw.ja_04_tap),
         DONE("Finished", "All done! You can use your phone again. Thank you for waiting.",
-            R.drawable.cue_05, 926, 371, 730, 510, R.raw.en_05_complete, R.raw.ja_05_complete),
+            R.drawable.cue_05, 730, 510, R.raw.en_05_complete, R.raw.ja_05_complete),
         CALL("Incoming call", "Oh, someone’s calling you. I’ll pause my work for now.",
-            R.drawable.cue_06, 919, 377, 743, 495, R.raw.en_06_incoming, R.raw.ja_06_incoming),
+            R.drawable.cue_06, 743, 495, R.raw.en_06_incoming, R.raw.ja_06_incoming),
         BACK("Call ended", "Welcome back. Shall I continue where I left off?",
-            R.drawable.cue_07, 927, 372, 578, 756, R.raw.en_07_after_call, R.raw.ja_07_after_call),
+            R.drawable.cue_07, 578, 756, R.raw.en_07_after_call, R.raw.ja_07_after_call),
         ERROR("Failure", "Oh dear… that didn’t go as planned. Let me try again.",
-            R.drawable.cue_08, 927, 372, 764, 365, R.raw.en_08_failure, R.raw.ja_08_failure),
+            R.drawable.cue_08, 764, 365, R.raw.en_08_failure, R.raw.ja_08_failure),
         BATTERY("Low battery", "Cid, your battery is getting low. Could you plug in the charger?",
-            R.drawable.cue_09, 925, 375, 709, 487, R.raw.en_09_battery, R.raw.ja_09_battery),
+            R.drawable.cue_09, 709, 487, R.raw.en_09_battery, R.raw.ja_09_battery),
         SLEEP("Sleepy", "Mmm… wake me up if you need anything, okay?",
-            R.drawable.cue_10, 928, 377, 746, 480, R.raw.en_10_sleepy, R.raw.ja_10_sleepy),
+            R.drawable.cue_10, 746, 480, R.raw.en_10_sleepy, R.raw.ja_10_sleepy),
         WELCOME("Welcome back", "You’re back! I was starting to feel a little lonely.",
-            R.drawable.cue_11, 928, 369, 1103, 137, R.raw.en_11_welcome, R.raw.ja_11_welcome),
+            R.drawable.cue_11, 1103, 137, R.raw.en_11_welcome, R.raw.ja_11_welcome),
         MINI("Minimize", "I’ll stay out of your way for now.",
-            R.drawable.cue_12, 928, 375, 719, 492, R.raw.en_12_minimize, R.raw.ja_12_minimize),
+            R.drawable.cue_12, 719, 492, R.raw.en_12_minimize, R.raw.ja_12_minimize),
         RESTORE("Restore", "There you are. Did you miss me?",
-            R.drawable.cue_13, 929, 371, 730, 474, R.raw.en_13_restore, R.raw.ja_13_restore)
+            R.drawable.cue_13, 730, 474, R.raw.en_13_restore, R.raw.ja_13_restore)
     }
     data class Line(val bubble: String, val en: Int, val ja: Int)
     private val clips = mapOf(
@@ -81,7 +81,7 @@ class MahiruSpeech(private val context: Context) {
     fun playing() = ready && player?.isPlaying == true
     fun mouth(): Int {
         val p = player ?: return 0
-        return if (ready && p.isPlaying) levels.getOrNull(p.currentPosition / 60)?.digitToInt() ?: 0 else 0
+        return if (ready && p.isPlaying) Motion.sample(levels, p.currentPosition) else 0
     }
     fun play(cue: Cue, preview: Boolean): String {
         stop()

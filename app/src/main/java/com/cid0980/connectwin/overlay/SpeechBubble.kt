@@ -37,10 +37,18 @@ class SpeechBubble(context: Context, private val wm: WindowManager) {
         alpha = 0.78f
     }
     private var showing = false
+    private var hiding = false
     fun show(text: String, anchor: WindowManager.LayoutParams, area: Rect) {
+        label.animate().cancel()
+        hiding = false
         label.text = text
         place(anchor, area)
-        if (!showing) showing = runCatching { wm.addView(label, args); true }.getOrDefault(false)
+        if (!showing) {
+            label.alpha = 0f
+            label.translationY = px(5).toFloat()
+            showing = runCatching { wm.addView(label, args); true }.getOrDefault(false)
+        }
+        if (showing) label.animate().alpha(1f).translationY(0f).setDuration(220).start()
     }
     fun place(anchor: WindowManager.LayoutParams, area: Rect) {
         if (label.text.isEmpty()) return
@@ -54,7 +62,16 @@ class SpeechBubble(context: Context, private val wm: WindowManager) {
         args.y = (if (above >= area.top) above else below).coerceIn(area.top, maxOf(area.top, area.bottom - h))
         if (showing) runCatching { wm.updateViewLayout(label, args) }
     }
-    fun hide() {
+    fun hide(immediate: Boolean = false) {
+        if (showing && !immediate) {
+            if (hiding) return
+            hiding = true
+            label.animate().cancel()
+            label.animate().alpha(0f).setDuration(180).withEndAction { if (hiding) hide(true) }.start()
+            return
+        }
+        hiding = false
+        label.animate().cancel()
         if (showing) runCatching { wm.removeViewImmediate(label) }
         showing = false
         label.text = ""

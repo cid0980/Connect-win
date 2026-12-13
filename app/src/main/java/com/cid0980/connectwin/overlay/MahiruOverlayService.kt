@@ -413,6 +413,7 @@ class MahiruOverlayService : Service() {
     private fun teardown() {
         handler.removeCallbacks(minimize)
         clearLine()
+        caption.hide(true)
         handler.removeCallbacks(ticker)
         view?.let {
             try { wm.removeViewImmediate(it) } catch (_: Exception) {}
