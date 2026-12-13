@@ -37,6 +37,8 @@ class TunnelManager(
 
     fun start() {
         stop()
+        BridgeState.update { it.copy(tunnelStatus = "Starting...", tunnelUrl = null) }
+        onUrlChanged(null)
         sessionForceHttp2 = false
         runsWithoutEdge = 0
         loopJob = scope.launch(Dispatchers.IO) {
@@ -45,12 +47,15 @@ class TunnelManager(
                 try {
                     runOnce(caBundle)
                 } catch (t: Throwable) {
+                    if (!isActive) return@launch
                     BridgeState.update {
-                        it.copy(tunnelStatus = "Reconnecting...", lastError = t.message?.take(120))
+                        it.copy(tunnelStatus = "Reconnecting...", tunnelUrl = null, lastError = t.message?.take(120))
                     }
                     BridgeState.log("Tunnel error: ${t.message}")
                 }
                 if (isActive) {
+                    BridgeState.update { it.copy(tunnelStatus = "Reconnecting...", tunnelUrl = null) }
+                    onUrlChanged(null)
                     delay(3500L)
                 }
             }
@@ -174,8 +179,10 @@ class TunnelManager(
             }
         } else null
 
+        var quickUrl: String? = null
         proc.inputStream.bufferedReader().useLines { lines ->
             for (line in lines) {
+                if (currentProcess !== proc) break
                 if (line.contains("Registered tunnel connection")) {
                     if (!edgeRegistered.get()) {
                         val used = edgeProtoRegex.find(line)?.groupValues?.get(1) ?: "?"
@@ -184,9 +191,9 @@ class TunnelManager(
                     edgeRegistered.set(true)
                     runsWithoutEdge = 0
                 }
-                val m = quickUrlRegex.find(line)
-                if (m != null) {
-                    val url = m.value
+                if (namedToken.isBlank()) quickUrlRegex.find(line)?.let { quickUrl = it.value }
+                val url = quickUrl
+                if (url != null && edgeRegistered.get() && BridgeState.snapshot.value.tunnelUrl != url) {
                     BridgeState.update {
                         it.copy(tunnelStatus = "Connected", tunnelUrl = url, lastError = null)
                     }
@@ -199,6 +206,7 @@ class TunnelManager(
                             lastError = null
                         )
                     }
+                    onUrlChanged(customHost)
                     BridgeState.log("Named tunnel registered")
                 } else if (line.contains("ERR ") || line.contains("error=")) {
                     BridgeState.log("cf: ${line.take(140)}")

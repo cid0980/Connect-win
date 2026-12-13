@@ -4,8 +4,6 @@ import android.Manifest
 import android.content.res.ColorStateList
 import android.graphics.drawable.RippleDrawable
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -43,6 +41,7 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private lateinit var tvStatusBadge: TextView
+    private lateinit var btnCopy: Button
     private lateinit var tvTunnelUrl: TextView
     private lateinit var tvToken: TextView
     private lateinit var tvStats: TextView
@@ -350,11 +349,10 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val btnCopy = makeButton("Copy URL + Token", blue, surface, R.drawable.ic_copy) {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Connect-win", BridgeService.buildArenaSnippet(this)))
-            Toast.makeText(this, "Copied! Paste into Arena chat.", Toast.LENGTH_SHORT).show()
+        btnCopy = makeButton("Copy URL + Token", blue, surface, R.drawable.ic_copy) {
+            BridgeService.copyArenaSnippet(this)
         }.apply {
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
             }
@@ -795,7 +793,8 @@ class MainActivity : AppCompatActivity() {
     private fun observeState() {
         lifecycleScope.launch {
             BridgeState.snapshot.collectLatest { snap ->
-                val connected = snap.running && (snap.tunnelUrl != null || snap.tunnelStatus.startsWith("Connected"))
+                val connected = snap.running && snap.tunnelStatus.startsWith("Connected")
+                btnCopy.visibility = if (snap.copyUrl() != null) View.VISIBLE else View.GONE
                 val badge = if (connected) "LIVE" else if (snap.running) "STARTING" else "STOPPED"
                 if (tvStatusBadge.tag != badge) {
                     tvStatusBadge.tag = badge
@@ -809,7 +808,7 @@ class MainActivity : AppCompatActivity() {
                 heroCount.text = "${snap.requestCount} " + if (snap.requestCount.toLong() == 1L) "request" else "requests"
                 tvTunnelUrl.text = if (snap.running) "URL: ${snap.tunnelUrl ?: snap.tunnelStatus}" else "Tunnel URL: Stopped"
                 tvToken.text = "Token: ${BridgeState.getOrCreateToken(this@MainActivity)}"
-                tvStats.text = "Local: 127.0.0.1:${BridgeState.HTTP_PORT} · Status: ${snap.tunnelStatus}"
+                tvStats.text = "Status: ${snap.tunnelStatus}"
             }
         }
 

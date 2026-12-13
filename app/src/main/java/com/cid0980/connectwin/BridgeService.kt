@@ -44,10 +44,16 @@ class BridgeService : Service() {
             ctx.startService(i)
         }
 
-        fun buildArenaSnippet(ctx: Context): String {
-            val url = BridgeState.snapshot.value.tunnelUrl ?: "http://127.0.0.1:${BridgeState.HTTP_PORT}"
+        fun copyArenaSnippet(ctx: Context) {
+            val url = BridgeState.snapshot.value.copyUrl() ?: run {
+                Toast.makeText(ctx, "Waiting for the tunnel URL", Toast.LENGTH_SHORT).show()
+                return
+            }
             val token = BridgeState.getOrCreateToken(ctx)
-            return "Mobile Bridge (Connect-win)\nBRIDGE_URL=$url\nBRIDGE_TOKEN=$token\nPhone task status: POST /agent/status with JSON {\"state\":\"working\"} at start and every 60s during work. Send state done only after verified success; paused for a pause or idle for cancellation/failure."
+            val snippet = "Mobile Bridge (Connect-win)\nBRIDGE_URL=$url\nBRIDGE_TOKEN=$token\nPhone task status: POST /agent/status with JSON {\"state\":\"working\"} at start and every 60s during work. Send state done only after verified success; paused for a pause or idle for cancellation/failure."
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Connect-win", snippet))
+            Toast.makeText(ctx, "Copied URL + token", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -81,9 +87,7 @@ class BridgeService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_COPY_ARENA -> {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Connect-win", buildArenaSnippet(this)))
-                Toast.makeText(this, "Copied URL + Token for Arena!", Toast.LENGTH_SHORT).show()
+                copyArenaSnippet(this)
                 return START_STICKY
             }
             ACTION_RESTART_TUNNEL -> {
@@ -243,7 +247,7 @@ class BridgeService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setContentIntent(openAppPi)
-            .addAction(0, "Copy URL + token", copyPi)
+            .apply { if (BridgeState.snapshot.value.copyUrl() != null) addAction(0, "Copy URL + token", copyPi) }
             .addAction(0, "Stop bridge", stopPi)
             .build()
     }

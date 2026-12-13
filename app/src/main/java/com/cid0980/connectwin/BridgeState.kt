@@ -22,8 +22,20 @@ data class BridgeSnapshot(
     val requestCount: Long = 0L
 )
 
+internal fun BridgeSnapshot.copyUrl(): String? {
+    if (!running || !httpListening || !tunnelStatus.startsWith("Connected")) return null
+    val raw = tunnelUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val url = if ("://" in raw) raw else "https://$raw"
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+    val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+    if (uri.scheme != "https" || uri.userInfo != null || uri.query != null || uri.fragment != null ||
+        uri.path !in listOf("", "/") || uri.port !in listOf(-1, 443) || '.' !in host || ':' in host ||
+        host.substringAfterLast('.').all { it.isDigit() } || host.endsWith(".local") || host.endsWith(".localhost")) return null
+    return "https://$host"
+}
+
 object BridgeState {
-    const val VERSION = "1.9.5"
+    const val VERSION = "1.9.6"
     const val HTTP_PORT = 8765
     private const val PREFS_NAME = "connect_win_prefs"
     private const val KEY_TOKEN = "bridge_token"

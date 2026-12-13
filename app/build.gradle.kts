@@ -13,8 +13,8 @@ android {
         applicationId = "com.cid0980.connectwin"
         minSdk = 30
         targetSdk = 34
-        versionCode = 30
-        versionName = "1.9.5"
+        versionCode = 31
+        versionName = "1.9.6"
         val revision = System.getenv("GITHUB_SHA")?.takeIf { it.matches(Regex("[a-fA-F0-9]{40}")) }.orEmpty()
         val ref = System.getenv("GITHUB_REF")?.removePrefix("refs/heads/")
             ?.takeIf { it.matches(Regex("[a-zA-Z0-9._/-]+")) }.orEmpty()
