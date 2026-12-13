@@ -70,6 +70,18 @@ object MahiruState {
         val events: List<Event> = emptyList(),
     )
 
+    // Always start a resize from the rendered width, not the unclamped preference.
+    fun resizedWidth(start: Int, delta: Float, base: Int, minimum: Int): Int {
+        val limit = (base * 0.85f).toInt().coerceAtLeast(1)
+        return (start + delta).toInt().coerceIn(minimum.coerceIn(1, limit), limit)
+    }
+
+    fun nextSize(fraction: Float) = when {
+        fraction < 0.44f -> 0.48f
+        fraction < 0.62f -> 0.68f
+        else -> 0.32f
+    }
+
     private val poses = listOf("idle", "idle_blink", "busy", "busy_a", "busy_b", "sleepy", "error")
     fun preview(elapsed: Long): String? = if (elapsed in 0L until 14000L)
         poses[(elapsed / 2000).toInt()] else null

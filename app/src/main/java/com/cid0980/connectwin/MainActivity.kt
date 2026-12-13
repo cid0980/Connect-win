@@ -284,6 +284,28 @@ class MainActivity : AppCompatActivity() {
                 btnMahiru.text = "Hide Mahiru"
             } else OverlayPermission.request(this)
         })
+        connCard.addView(TextView(this).apply {
+            text = "Drag ↔ to resize or tap it to cycle sizes. Tap − to minimize, then tap the avatar to restore."
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            setPadding(0, dp(12), 0, dp(8))
+        })
+        connCard.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            listOf("Small" to 0.32f, "Medium" to 0.48f, "Large" to 0.68f).forEach { (name, size) ->
+                addView(makeButton(name, "#334155", "#FFFFFF") {
+                    if (OverlayPermission.has(this@MainActivity)) {
+                        MahiruOverlayService.start(this@MainActivity, size = size)
+                        btnMahiru.text = "Hide Mahiru"
+                    } else OverlayPermission.request(this@MainActivity)
+                }.apply {
+                    setPadding(0, dp(8), 0, dp(8))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(4)
+                    }
+                })
+            }
+        })
         root.addView(connCard)
 
         // Local, best-effort monitor; no conversation content is saved or transmitted.

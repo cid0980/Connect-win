@@ -11,17 +11,7 @@ import android.graphics.drawable.Drawable
 import androidx.core.content.ContextCompat
 import com.cid0980.connectwin.R
 
-/**
- * Draws Mahiru on a Canvas — a direct port of overlay_char.py `AgentBuddy`.
- *
- * Layout (identical to the desktop original):
- *   y 0..44    live speech bubble (status dot, label, wrapped text)
- *   y 44..50   bubble tail + gap
- *   y 50..254  the baked 300x204 scene (girl, desk, monitor)
- *
- * Kept deliberately close to the Python so the two look the same: same
- * palette, same rects, same frame selection, same procedural extras.
- */
+/** Fixed 40dp controls above a uniformly scaled 300x204 transparent scene. */
 class MahiruView(context: Context) : android.view.View(context) {
 
     // ---- palette, lifted verbatim from overlay_char.py -------------------
@@ -63,11 +53,31 @@ class MahiruView(context: Context) : android.view.View(context) {
     var mini = false
     private val avatar = ContextCompat.getDrawable(context, R.drawable.mahiru_avatar)
     private val dp = resources.displayMetrics.density
-    private var demoStart: Long? = null
+    var sizePercent: Int? = null
     private var pose: String? = null
+    private var demoIndex = 0
+    private val advance = object : Runnable {
+        override fun run() {
+            pose = MahiruState.preview(demoIndex * 2000L)
+            keepScreenOn = pose != null
+            if (pose != null) {
+                demoIndex++
+                postDelayed(this, 2000L)
+            }
+            postInvalidateOnAnimation()
+        }
+    }
+
     fun testPoses() {
-        demoStart = android.os.SystemClock.uptimeMillis()
-        invalidate()
+        removeCallbacks(advance)
+        demoIndex = 0
+        advance.run()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(advance)
+        keepScreenOn = false
+        super.onDetachedFromWindow()
     }
 
     fun setScreenshot(d: Drawable?, ts: Long) {
@@ -110,14 +120,26 @@ class MahiruView(context: Context) : android.view.View(context) {
             avatar?.draw(canvas)
             return
         }
-        pose = demoStart?.let { MahiruState.preview(android.os.SystemClock.uptimeMillis() - it) }
-        if (pose == null) demoStart = null
         val scale = width / MahiruState.CANVAS_W
         canvas.save()
         canvas.translate(0f, height - scale * MahiruState.CANVAS_H)
         canvas.scale(scale, scale)
         drawScene(canvas, now)
         if (pose == null) drawExtras(canvas, now)
+        val active = pose ?: MahiruState.frameFor(mode, now, lastEventTs)
+        if (active.startsWith("busy") || active == "error" || active == "sleepy") {
+            val message = when (active) {
+                "busy_a" -> "> _"
+                "busy_b" -> ">> _"
+                "error" -> "!"
+                "sleepy" -> "Zzz"
+                else -> if (pose == null) "..." else "Ready"
+            }
+            textPaint.textSize = 22f
+            textPaint.typeface = Typeface.MONOSPACE
+            textPaint.color = if (active == "error") 0xffff96a4.toInt() else 0xff9adeff.toInt()
+            canvas.drawText(message, 79f - textPaint.measureText(message) / 2, 186f, textPaint)
+        }
         canvas.restore()
         drawBubble(canvas)
     }
@@ -213,29 +235,49 @@ class MahiruView(context: Context) : android.view.View(context) {
     }
 
     private fun drawBubble(canvas: Canvas) {
-        val mid = 18f * dp
+        val mid = 20f * dp
         paint.color = BUBBLE
         canvas.drawRoundRect(0f, 0f, width.toFloat(), mid * 2, mid, mid, paint)
-        paint.color = if (pose != null) 0xff8757c6.toInt() else MahiruState.statusColor(mode)
-        canvas.drawCircle(11 * dp, mid, 3 * dp, paint)
-        textPaint.color = INK
-        textPaint.textSize = 11 * dp
-        textPaint.typeface = Typeface.DEFAULT_BOLD
-        val label = pose?.replace('_', ' ') ?: when (mode) {
-            "error" -> "Error ${event?.status ?: ""}"
-            "idle" -> if (MahiruState.frameFor(mode, System.currentTimeMillis(), lastEventTs) == "sleepy") "Sleepy" else "Idle"
-            "command" -> "Command"
-            "type" -> "Typing"
-            "other" -> "Working"
-            else -> mode
-        }
-        canvas.save()
-        canvas.clipRect(0f, 0f, width - 34 * dp, mid * 2)
-        canvas.drawText(label.replaceFirstChar { it.uppercase() }, 18 * dp, mid + 4 * dp, textPaint)
-        canvas.restore()
         paint.color = 0xffede9fe.toInt()
-        canvas.drawCircle(width - mid, mid, 14 * dp, paint)
-        paint.color = INK
-        canvas.drawRoundRect(width - 24 * dp, mid - dp, width - 12 * dp, mid + dp, dp, dp, paint)
+        canvas.drawCircle(mid, mid, 16 * dp, paint)
+        canvas.drawCircle(width - mid, mid, 16 * dp, paint)
+        paint.color = 0xff503797.toInt()
+        paint.strokeWidth = 2 * dp
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(width - mid - 6*dp, mid, width - mid + 6*dp, mid, paint)
+        canvas.drawLine(mid - 8*dp, mid, mid + 8*dp, mid, paint)
+        for (side in listOf(-1, 1)) for (dir in listOf(-1, 1)) {
+            canvas.drawLine(mid + side*8*dp, mid, mid + side*4*dp, mid + dir*4*dp, paint)
+        }
+        paint.strokeCap = Paint.Cap.BUTT
+        val name = when (pose) {
+            "idle_blink" -> "Blink"
+            "busy_a" -> "Type A"
+            "busy_b" -> "Type B"
+            null -> when (mode) {
+                "idle" -> if (MahiruState.frameFor(mode, System.currentTimeMillis(), lastEventTs) == "sleepy") "Sleepy" else "Idle"
+                "type", "keys" -> "Typing"
+                "screenshot" -> "Screen"
+                "command" -> "Running"
+                "other" -> "Working"
+                else -> mode
+            }
+            else -> pose.orEmpty()
+        }
+        val label = sizePercent?.let { "$it%" } ?: name.replaceFirstChar { it.uppercase() }
+        textPaint.color = if (mode == "error" && pose == null) 0xffb42332.toInt() else INK
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.textSize = 12 * dp
+        val space = (width - 76 * dp).coerceAtLeast(1f)
+        textPaint.textSize *= minOf(1f, space / textPaint.measureText(label).coerceAtLeast(1f))
+        canvas.drawText(label, (width - textPaint.measureText(label)) / 2,
+            mid - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
+        if (pose != null) {
+            val unit = space / 7
+            for (i in 0..6) {
+                paint.color = if (i < demoIndex) 0xff7853cf.toInt() else 0xffdad4ea.toInt()
+                canvas.drawCircle(38 * dp + (i + 0.5f) * unit, 33 * dp, 1.6f * dp, paint)
+            }
+        }
     }
 }

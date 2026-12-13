@@ -42,8 +42,8 @@ class MahiruOverlayService : Service() {
         /** True while the overlay view is attached; drives the toggle button. */
         @Volatile var isRunning: Boolean = false
 
-        fun start(ctx: Context, demo: Boolean = false) {
-            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("demo", demo)
+        fun start(ctx: Context, demo: Boolean = false, size: Float = 0f) {
+            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("demo", demo).putExtra("size", size)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
             else ctx.startService(i)
         }
@@ -84,13 +84,19 @@ class MahiruOverlayService : Service() {
                 return START_NOT_STICKY
             }
             else -> {
+                startForeground(NOTIF_ID, buildNotification())
                 show()
-                if (intent?.getBooleanExtra("demo", false) == true) {
+                val preset = intent?.getFloatExtra("size", 0f) ?: 0f
+                val demo = intent?.getBooleanExtra("demo", false) == true
+                if (preset > 0 || demo) {
                     view?.mini = false
+                    if (preset > 0) fraction = preset
                     layout()
                     save()
-                    view?.testPoses()
                 }
+                if (demo) view?.testPoses()
+                handler.removeCallbacks(ticker)
+                handler.post(ticker)
             }
         }
         return START_STICKY
@@ -125,8 +131,6 @@ class MahiruOverlayService : Service() {
 
     private fun show() {
         if (view != null) return
-        startForeground(NOTIF_ID, buildNotification())
-
         fraction = prefs.getFloat("width", 0.32f)
         params = WindowManager.LayoutParams(
             1, 1,
@@ -138,10 +142,11 @@ class MahiruOverlayService : Service() {
             // NOT_TOUCH_MODAL so the rest of the screen still works
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.TOP or Gravity.LEFT
+            setFitInsetsTypes(0) // bounds() applies system bars and cutouts once.
             x = prefs.getInt("x", 24)
             y = prefs.getInt("y", 180)
         }
@@ -153,7 +158,6 @@ class MahiruOverlayService : Service() {
         layout()
         wm.addView(v, params)
         isRunning = true
-        handler.post(ticker)
     }
 
     private fun save() {
@@ -161,15 +165,22 @@ class MahiruOverlayService : Service() {
             .putBoolean("mini", view?.mini == true).putFloat("width", fraction).apply()
     }
 
-    private fun layout() {
+    private fun bounds() = wm.currentWindowMetrics.let { metrics ->
+        val area = metrics.bounds
+        val inset = metrics.windowInsets.getInsetsIgnoringVisibility(
+            android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+        android.graphics.Rect(inset.left, inset.top, area.width() - inset.right, area.height() - inset.bottom)
+    }
+
+    private fun layout(area: android.graphics.Rect = bounds()) {
         val v = view ?: return
-        val m = resources.displayMetrics
-        val base = minOf(m.widthPixels, m.heightPixels)
-        val w = if (v.mini) 48 * dp else maxOf(110 * dp, base * fraction)
-        params.width = w.toInt()
-        params.height = if (v.mini) params.width else (36 * dp + w * 204 / 300).toInt()
-        params.x = params.x.coerceIn(0, maxOf(0, m.widthPixels - params.width))
-        params.y = params.y.coerceIn(0, maxOf(0, m.heightPixels - params.height - (48 * dp).toInt()))
+        val base = minOf(area.width(), area.height()).coerceAtLeast(1)
+        val w = if (v.mini) (48 * dp).toInt() else
+            MahiruState.resizedWidth(0, base * fraction + 0.5f, base, (112 * dp).toInt())
+        params.width = w
+        params.height = if (v.mini) w else (40 * dp + w * 204f / 300).toInt()
+        params.x = params.x.coerceIn(area.left, maxOf(area.left, area.right - w))
+        params.y = params.y.coerceIn(area.top, maxOf(area.top, area.bottom - params.height))
         if (v.isAttachedToWindow) wm.updateViewLayout(v, params)
         v.invalidate()
     }
@@ -181,36 +192,56 @@ class MahiruOverlayService : Service() {
 
     private fun attachDrag(v: MahiruView) {
         var x = 0f; var y = 0f
-        var left = 0; var top = 0
-        var span = 0f; var initial = 0f
-        var pinch = false; var moved = false
+        var left = 0; var top = 0; var initial = 0
+        var span = 0f
+        var pinch = false; var moved = false; var resize = false; var hide = false
+        var area = bounds()
         val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
-        fun distance(e: MotionEvent) = kotlin.math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+        fun distance(e: MotionEvent) = kotlin.math.hypot(e.getRawX(0) - e.getRawX(1), e.getRawY(0) - e.getRawY(1))
+        fun base() = minOf(area.width(), area.height()).coerceAtLeast(1)
+        fun resizeBy(delta: Float) {
+            val w = MahiruState.resizedWidth(initial, delta, base(), (112 * dp).toInt())
+            fraction = w.toFloat() / base()
+            params.x = if (pinch) left + (initial - w) / 2 else left
+            params.y = top
+            v.sizePercent = (fraction * 100 + 0.5f).toInt()
+            layout(area)
+        }
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    area = bounds()
                     x = e.rawX; y = e.rawY; left = params.x; top = params.y
+                    initial = params.width
                     pinch = false; moved = false
+                    resize = !v.mini && e.y < 40 * dp && e.x < 40 * dp
+                    hide = !v.mini && e.y < 40 * dp && e.x > v.width - 40 * dp
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> if (!v.mini && e.pointerCount == 2) {
-                    pinch = true; span = distance(e).coerceAtLeast(1f); initial = fraction
+                    pinch = true; span = distance(e); initial = params.width
+                    left = params.x; top = params.y
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - x; val dy = e.rawY - y
                     if (pinch && e.pointerCount == 2) {
-                        fraction = (initial * distance(e) / span).coerceIn(0.25f, 0.85f)
-                        layout()
+                        resizeBy(distance(e) - span)
                     } else if (!pinch && (moved || kotlin.math.hypot(dx, dy) > slop)) {
                         moved = true
-                        params.x = left + dx.toInt(); params.y = top + dy.toInt()
-                        layout()
+                        if (resize) resizeBy(dx) else {
+                            params.x = left + dx.toInt(); params.y = top + dy.toInt()
+                            layout(area)
+                        }
                     }
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!pinch && !moved && (v.mini || (e.y < 36 * dp && e.x > v.width - 36 * dp))) {
-                        v.mini = !v.mini
-                        layout()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.sizePercent = null
+                    if (!pinch && !moved && e.actionMasked == MotionEvent.ACTION_UP) {
+                        when {
+                            v.mini || hide -> v.mini = !v.mini
+                            resize -> fraction = MahiruState.nextSize(initial.toFloat() / base())
+                        }
                     }
+                    layout(area)
                     save()
                 }
             }
