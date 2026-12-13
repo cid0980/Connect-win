@@ -1,0 +1,7 @@
+<resources>
+    <color name="cw_canvas">#151923</color>
+    <color name="cw_surface">#202735</color>
+    <color name="cw_ribbon">#A6D6F6</color>
+    <color name="cw_blush">#FFB8CD</color>
+    <bool name="cw_light_bars">false</bool>
+</resources>

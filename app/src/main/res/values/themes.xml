@@ -1,12 +1,16 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.ConnectWin" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/accent_cyan</item>
-        <item name="colorPrimaryVariant">@color/bg_dark</item>
-        <item name="colorOnPrimary">@color/bg_dark</item>
-        <item name="colorSecondary">@color/accent_green</item>
-        <item name="android:statusBarColor">@color/bg_dark</item>
-        <item name="android:navigationBarColor">@color/bg_dark</item>
-        <item name="android:windowBackground">@color/bg_dark</item>
+        <item name="colorPrimary">@color/cw_ribbon</item>
+        <item name="colorPrimaryVariant">@color/cw_canvas</item>
+        <item name="colorOnPrimary">@color/cw_surface</item>
+        <item name="colorSecondary">@color/cw_blush</item>
+        <item name="colorAccent">@color/cw_ribbon</item>
+        <item name="android:colorAccent">@color/cw_ribbon</item>
+        <item name="android:windowLightStatusBar">@bool/cw_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/cw_light_bars</item>
+        <item name="android:statusBarColor">@color/cw_canvas</item>
+        <item name="android:navigationBarColor">@color/cw_surface</item>
+        <item name="android:windowBackground">@color/cw_canvas</item>
+        <item name="android:forceDarkAllowed">false</item>
     </style>
 </resources>

@@ -1,6 +1,8 @@
 package com.cid0980.connectwin
 
 import android.Manifest
+import android.content.res.ColorStateList
+import android.graphics.drawable.RippleDrawable
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -71,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         BridgeState.init(this)
+        pageIndex = savedInstanceState?.getInt("page") ?: 0
         setContentView(buildUi())
         observeState()
     }
@@ -82,129 +85,241 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun cardBg(strokeColor: Int = Color.parseColor("#243044")): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(Color.parseColor("#151C28"))
-            setStroke(dp(1), strokeColor)
-        }
+    // All screens share the same native controls and callbacks as before.
+    private val night get() = resources.configuration.uiMode and 0x30 == 0x20
+    private fun tone(day: String, dark: String) = Color.parseColor(if (night) dark else day)
+    private val paper get() = tone("#FAF7F3", "#151923")
+    private val surface get() = tone("#FFFFFF", "#202735")
+    private val ink get() = tone("#26344A", "#F5F2EE")
+    private val muted get() = tone("#566779", "#B8C5D8")
+    private val border get() = tone("#E8E3DF", "#343E50")
+    private val sky get() = tone("#E4F0F7", "#2D4258")
+    private val blue get() = tone("#305F86", "#A6D6F6")
+    private val rose get() = tone("#FCE6EA", "#503340")
+    private val berry get() = tone("#953956", "#FFB8CD")
+    private val mint get() = tone("#D7F2E6", "#1C463F")
+    private val pine get() = tone("#17644F", "#91E5C5")
+    private val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+    private val fill = ViewGroup.LayoutParams.MATCH_PARENT
+    private var pageIndex = 0
+    private lateinit var heroStatus: TextView
+    private lateinit var heroCount: TextView
 
-    private fun pillBg(fillColor: Int): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(10).toFloat()
-            setColor(fillColor)
-        }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("page", pageIndex)
+        super.onSaveInstanceState(outState)
+    }
 
-    private fun makeCard(strokeColor: Int = Color.parseColor("#243044")): LinearLayout =
-        LinearLayout(this).apply {
+    private fun rounded(color: Int, radius: Int = 15, edge: Int? = null) = GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(color)
+        if (edge != null) setStroke(dp(1), edge)
+    }
+
+    private fun makeCard() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(surface, 22, border)
+        setPadding(dp(17), dp(17), dp(17), dp(17))
+        layoutParams = LinearLayout.LayoutParams(fill, wrap).apply { bottomMargin = dp(14) }
+    }
+
+    private fun label(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    private fun heading(value: String, icon: Int = 0) = label(value, 18f, ink, true).apply {
+        isAccessibilityHeading = true
+        setPadding(0, 0, 0, dp(10))
+        if (icon != 0) {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            compoundDrawableTintList = ColorStateList.valueOf(blue)
+            compoundDrawablePadding = dp(8)
+        }
+    }
+
+    private fun styleButton(b: Button, bg: Int, fg: Int) {
+        b.backgroundTintList = null
+        b.background = RippleDrawable(ColorStateList.valueOf(0x276881A9), rounded(bg), null)
+        b.setTextColor(fg)
+        b.compoundDrawableTintList = ColorStateList.valueOf(fg)
+    }
+
+    private fun makeButton(label: String, bg: Int = sky, fg: Int = blue, icon: Int = 0,
+                           onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 14f
+        stateListAnimator = null
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = dp(48)
+        minimumHeight = dp(48)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        if (icon != 0) {
+            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            compoundDrawablePadding = dp(6)
+        }
+        styleButton(this, bg, fg)
+        layoutParams = LinearLayout.LayoutParams(fill, wrap).apply { topMargin = dp(8) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun hero(companion: Boolean): View {
+        val block = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(146)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                if (companion) intArrayOf(rose, tone("#FFF0DC", "#373044"))
+                else intArrayOf(sky, tone("#F6E8EE", "#3C3449"))).apply { cornerRadius = dp(24).toFloat() }
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(fill, wrap).apply { bottomMargin = dp(14) }
+        }
+        val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardBg(strokeColor)
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
+            setPadding(dp(19), dp(18), 0, dp(18))
+            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
         }
+        col.addView(label(if (companion) "COMPANION" else "MOBILE BRIDGE", 11f,
+            if (companion) berry else blue, true).apply { letterSpacing = .12f })
+        val title = label(if (companion) "Mahiru" else "Offline", 26f, ink, true).apply {
+            typeface = Typeface.create("serif", Typeface.BOLD)
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        val subtitle = label(if (companion) "Voice & reactions" else "0 requests", 13f, muted)
+        if (!companion) { heroStatus = title; heroCount = subtitle }
+        col.addView(title); col.addView(subtitle); block.addView(col)
+        block.addView(ImageView(this).apply {
+            setImageResource(if (companion) R.drawable.greeting else R.drawable.portrait)
+            scaleType = ImageView.ScaleType.FIT_END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(if (resources.configuration.screenWidthDp < 355) 104 else 136), dp(150)).apply {
+                gravity = Gravity.BOTTOM
+                marginEnd = dp(5)
+            }
+        })
+        return block
+    }
 
-    private fun makeButton(label: String, bgHex: String, textHex: String = "#0B0F17", onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextColor(Color.parseColor(textHex))
-            typeface = Typeface.DEFAULT_BOLD
-            background = pillBg(Color.parseColor(bgHex))
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            setOnClickListener { onClick() }
+    private fun shell(pages: List<LinearLayout>): View {
+        val outer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(paper) }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
         }
+        header.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ribbon_mark)
+            background = rounded(Color.parseColor("#FFF6E9"), 14)
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(11) }
+        })
+        header.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, wrap, 1f)
+            addView(label("Connect-win", 21f, ink, true))
+            addView(label("v${BridgeState.VERSION}", 12f, muted))
+        })
+        tvStatusBadge = label("STOPPED", 11f, muted, true).apply {
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            background = rounded(surface, 18)
+        }
+        header.addView(tvStatusBadge); outer.addView(header)
+        val stack = android.widget.FrameLayout(this)
+        val scrolls = pages.map { body ->
+            ScrollView(this).apply {
+                isFillViewport = true
+                val inset = maxOf(dp(16), (resources.displayMetrics.widthPixels - dp(640)) / 2)
+                body.setPadding(inset, dp(3), inset, dp(22))
+                addView(body)
+                stack.addView(this)
+            }
+        }
+        outer.addView(stack, LinearLayout.LayoutParams(fill, 0, 1f))
+        outer.addView(View(this).apply { setBackgroundColor(border) }, LinearLayout.LayoutParams(fill, dp(1)))
+        val nav = LinearLayout(this).apply {
+            setBackgroundColor(surface)
+            setPadding(dp(6), dp(7), dp(6), dp(7))
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tabs = listOf("Bridge" to R.drawable.ic_bridge, "Mahiru" to R.drawable.ic_mahiru,
+            "Access" to R.drawable.ic_access, "Settings" to R.drawable.ic_settings).map { (name, icon) ->
+            label(name, 12f, muted, true).apply {
+                gravity = Gravity.CENTER
+                setCompoundDrawablesRelativeWithIntrinsicBounds(0, icon, 0, 0)
+                compoundDrawablePadding = dp(3)
+                setPadding(0, dp(10), 0, dp(10))
+                isFocusable = true
+                nav.addView(this, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(2); marginEnd = dp(2) })
+            }
+        }
+        fun select(index: Int) {
+            pageIndex = index
+            tabs.forEachIndexed { i, tab ->
+                val active = i == index
+                val tint = if (!active) muted else if (i == 1) berry else blue
+                tab.isSelected = active
+                tab.background = rounded(if (!active) Color.TRANSPARENT else if (i == 1) rose else sky, 17)
+                tab.setTextColor(tint)
+                tab.compoundDrawableTintList = ColorStateList.valueOf(tint)
+                scrolls[i].visibility = if (active) View.VISIBLE else View.GONE
+            }
+        }
+        tabs.forEachIndexed { i, tab -> tab.setOnClickListener {
+            if (i != pageIndex) {
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java).hideSoftInputFromWindow(tab.windowToken, 0)
+                currentFocus?.clearFocus()
+                select(i)
+            } else scrolls[i].smoothScrollTo(0, 0)
+        } }
+        select(pageIndex.coerceIn(0, tabs.lastIndex))
+        outer.addView(nav)
+        return outer
+    }
 
     @SuppressLint("UseSwitchCompatOrMaterialCode")
     private fun buildUi(): View {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#0B0F17"))
-            isFillViewport = true
-        }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(32))
-        }
-        scroll.addView(root)
-
-        // Header
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(16) }
-        }
-        // Mahiru's face next to the wordmark — same art as the launcher icon.
-        val avatar = ImageView(this).apply {
-            setImageResource(R.drawable.mahiru_avatar)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
-                rightMargin = dp(12)
-            }
-        }
-        headerRow.addView(avatar)
-
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
-            text = "Connect-win"
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
-        })
-        titleCol.addView(TextView(this).apply {
-            text = "Mobile Agent Bridge · v${BridgeState.VERSION}"
-            textSize = 13f
-            setTextColor(Color.parseColor("#94A3B8"))
-        })
-        tvStatusBadge = TextView(this).apply {
-            text = "STOPPED"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
-            background = pillBg(Color.parseColor("#334155"))
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-        }
-        headerRow.addView(titleCol)
-        headerRow.addView(tvStatusBadge)
-        root.addView(headerRow)
-
-        // 1. Live Connection & Control Card
-        val connCard = makeCard(Color.parseColor("#06B6D4"))
+        fun page() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val bridge = page()
+        val companionPage = page()
+        val access = page()
+        val settings = page()
+        bridge.addView(hero(false))
+        companionPage.addView(hero(true))
+        access.addView(heading("Phone access", R.drawable.ic_access))
+        settings.addView(heading("Settings", R.drawable.ic_settings))
+        val connCard = makeCard()
+        connCard.addView(heading("Connection", R.drawable.ic_bridge))
         tvTunnelUrl = TextView(this).apply {
             text = "Tunnel URL: Not running"
+            setLineSpacing(dp(2).toFloat(), 1f)
             textSize = 14f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(blue)
             setTextIsSelectable(true)
         }
         tvToken = TextView(this).apply {
             text = "Token: ${BridgeState.getOrCreateToken(this@MainActivity)}"
             textSize = 13f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setPadding(0, dp(6), 0, dp(6))
+            setTextColor(ink)
+            setPadding(0, dp(10), 0, dp(10))
             setTextIsSelectable(true)
         }
         tvStats = TextView(this).apply {
             text = "Port: 127.0.0.1:${BridgeState.HTTP_PORT} · Requests: 0"
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(muted)
             setPadding(0, 0, 0, dp(12))
         }
         connCard.addView(tvTunnelUrl)
         connCard.addView(tvToken)
         connCard.addView(tvStats)
 
-        btnStartStop = makeButton("Start Bridge & Tunnel", "#10B981") {
+        btnStartStop = makeButton("Start Bridge & Tunnel", blue, surface, R.drawable.ic_power) {
             if (BridgeState.snapshot.value.running) {
                 BridgeService.stop(this)
             } else {
@@ -223,12 +338,13 @@ class MainActivity : AppCompatActivity() {
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        val btnCopy = makeButton("Copy URL + Token", "#06B6D4") {
+        val btnCopy = makeButton("Copy URL + Token", blue, surface, R.drawable.ic_copy) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("Connect-win", BridgeService.buildArenaSnippet(this)))
             Toast.makeText(this, "Copied! Paste into Arena chat.", Toast.LENGTH_SHORT).show()
@@ -237,17 +353,20 @@ class MainActivity : AppCompatActivity() {
                 rightMargin = dp(8)
             }
         }
-        val btnRotate = makeButton("New Token", "#334155", "#F8FAFC") {
+        val btnRotate = makeButton("New Token", sky, blue) {
             val newTok = BridgeState.rotateToken(this)
             tvToken.text = "Token: $newTok"
             Toast.makeText(this, "Token rotated", Toast.LENGTH_SHORT).show()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(0, wrap, .67f)
         }
         btnRow.addView(btnCopy)
         btnRow.addView(btnRotate)
         connCard.addView(btnRow)
 
+        bridge.addView(connCard)
+        val companionCard = makeCard()
+        companionCard.addView(heading("Floating companion", R.drawable.ic_mahiru))
         // ---- Mahiru floating companion --------------------------------------
         // Port of agent_bridge/overlay_char.py: same 7 frames, same mood logic.
         // Needs a one-time "Display over other apps" grant, which only the user
@@ -257,7 +376,7 @@ class MainActivity : AppCompatActivity() {
         lateinit var btnMahiru: Button
         btnMahiru = makeButton(
             if (MahiruOverlayService.isRunning) "Hide Mahiru" else "Show Mahiru",
-            "#8B5CF6"
+            berry, surface
         ) {
             if (!OverlayPermission.has(this)) {
                 OverlayPermission.request(this)
@@ -277,23 +396,23 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
-        connCard.addView(btnMahiru)
-        connCard.addView(makeButton("Test all 7 poses · 14s", "#C4B5FD") {
+        companionCard.addView(btnMahiru)
+        companionCard.addView(makeButton("Test all 7 poses · 14s", rose, berry, R.drawable.ic_play) {
             if (OverlayPermission.has(this)) {
                 MahiruOverlayService.start(this, demo = true)
                 btnMahiru.text = "Hide Mahiru"
             } else OverlayPermission.request(this)
         })
-        connCard.addView(TextView(this).apply {
+        companionCard.addView(TextView(this).apply {
             text = "Drag ↔ to resize or tap it to cycle sizes. Tap − to minimize, then tap the avatar to restore."
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(ink)
             textSize = 13f
             setPadding(0, dp(12), 0, dp(8))
         })
-        connCard.addView(LinearLayout(this).apply {
+        companionCard.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             listOf("Small" to 0.32f, "Medium" to 0.48f, "Large" to 0.68f).forEach { (name, size) ->
-                addView(makeButton(name, "#334155", "#FFFFFF") {
+                addView(makeButton(name, sky, blue) {
                     if (OverlayPermission.has(this@MainActivity)) {
                         MahiruOverlayService.start(this@MainActivity, size = size)
                         btnMahiru.text = "Hide Mahiru"
@@ -306,27 +425,28 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         })
-        root.addView(connCard)
+        companionPage.addView(companionCard)
         val voice = getSharedPreferences("mahiru_voice", MODE_PRIVATE)
-        val voiceCard = makeCard(Color.parseColor("#A78BFA"))
+        val voiceCard = makeCard()
         voiceCard.addView(TextView(this).apply {
-            text = "Mahiru · Offline voice"
+            text = "Offline voice"
             textSize = 17f
-            setTextColor(Color.WHITE)
+            setTextColor(ink)
             typeface = Typeface.DEFAULT_BOLD
         })
         voiceCard.addView(RadioGroup(this).apply {
             for ((key, title) in listOf("en" to "English", "ja" to "Japanese", "off" to "Mute voice")) {
                 addView(RadioButton(this@MainActivity).apply {
                     id = View.generateViewId()
+                    minimumHeight = dp(48)
                     text = title
-                    setTextColor(Color.WHITE)
+                    setTextColor(ink)
                     isChecked = voice.getString("language", "en") == key
                     setOnClickListener { voice.edit().putString("language", key).apply() }
                 })
             }
         })
-        val volumeLabel = TextView(this).apply { setTextColor(Color.WHITE) }
+        val volumeLabel = label("", 14f, ink, true).apply { setPadding(0, dp(12), 0, 0) }
         voiceCard.addView(volumeLabel)
         voiceCard.addView(android.widget.SeekBar(this).apply {
             max = 100
@@ -343,7 +463,7 @@ class MainActivity : AppCompatActivity() {
         })
         fun reactionSwitch(key: String, caption: String) = Switch(this).apply {
             text = caption
-            setTextColor(Color.WHITE)
+            setTextColor(ink)
             minimumHeight = dp(48)
             isChecked = voice.getBoolean(key, true)
             setOnCheckedChangeListener { _, on -> voice.edit().putBoolean(key, on).apply() }
@@ -355,18 +475,28 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             for (cue in cues) addView(reactionSwitch(cue.name, cue.title))
         }
-        voiceCard.addView(makeButton("Choose automatic reactions", "#334155", "#FFFFFF") {
+        voiceCard.addView(makeButton("Choose automatic reactions", sky, blue) {
             reactions.visibility = if (reactions.visibility == View.GONE) View.VISIBLE else View.GONE
         })
         voiceCard.addView(reactions)
         val picker = android.widget.Spinner(this).apply {
-            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                cues.mapIndexed { index, cue -> "${index + 1} · ${cue.title}" })
+            adapter = object : android.widget.ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                cues.mapIndexed { index, cue -> "${index + 1} · ${cue.title}" }) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+                    label(getItem(position).orEmpty(), 15f, ink, true).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        minimumHeight = dp(42)
+                        setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, android.R.drawable.arrow_down_float, 0)
+                        compoundDrawableTintList = ColorStateList.valueOf(blue)
+                    }
+            }
             minimumHeight = dp(48)
-            setBackgroundColor(Color.parseColor("#EDE9FE"))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = rounded(paper, 14, border)
+            layoutParams = LinearLayout.LayoutParams(fill, wrap).apply { topMargin = dp(12) }
         }
         voiceCard.addView(picker)
-        voiceCard.addView(makeButton("Preview selected reaction", "#C4B5FD") {
+        voiceCard.addView(makeButton("Preview selected reaction", rose, berry, R.drawable.ic_play) {
             if (OverlayPermission.has(this)) {
                 MahiruOverlayService.preview(this, cues[picker.selectedItemPosition.coerceAtLeast(0)])
                 btnMahiru.text = "Hide Mahiru"
@@ -374,22 +504,23 @@ class MainActivity : AppCompatActivity() {
         })
         voiceCard.addView(TextView(this).apply {
             text = "Mute with bubbles on for text only. Silent mode and Do Not Disturb silence the voice. Call pausing stays on even if reactions are disabled."
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(ink)
             textSize = 13f
         })
-        root.addView(voiceCard)
+        companionPage.addView(voiceCard)
 
         // Local, best-effort monitor; no conversation content is saved or transmitted.
-        val arenaCard = makeCard(Color.parseColor("#A78BFA"))
+        val arenaCard = makeCard()
         arenaCard.addView(TextView(this).apply {
             text = "Arena completion notification"
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(ink)
         })
         arenaCard.addView(Switch(this).apply {
+            minimumHeight = dp(48)
             text = "Notify when Arena finishes"
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(ink)
             isChecked = ArenaCompletionMonitor.enabled(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 ArenaCompletionMonitor.setEnabled(this@MainActivity, checked)
@@ -401,10 +532,10 @@ class MainActivity : AppCompatActivity() {
         arenaCard.addView(TextView(this).apply {
             text = "Your agent can send a completion notification directly via the authenticated bridge, even when Arena is not visible. Automatic on-screen detection is best effort and requires the Arena agent page visible in Chrome and accessibility enabled. It reads only the page address and composer controls locally, and may miss or misidentify transitions. Notifications must be enabled; sound follows Android volume, channel and Do Not Disturb settings."
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(muted)
             setPadding(0, dp(8), 0, dp(8))
         })
-        arenaCard.addView(makeButton("Test notification sound", "#334155", "#F8FAFC") {
+        arenaCard.addView(makeButton("Test notification sound", sky, blue) {
             if (Build.VERSION.SDK_INT >= 33 && !PhoneController.hasPerm(this, Manifest.permission.POST_NOTIFICATIONS)) {
                 permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
                 Toast.makeText(this, "Allow notifications, then tap Test again.", Toast.LENGTH_LONG).show()
@@ -413,23 +544,23 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, if (sent) "Test sent. Check notification sound settings if silent." else "Enable Connect-win notifications in Android settings.", Toast.LENGTH_LONG).show()
             }
         })
-        root.addView(arenaCard)
+        settings.addView(arenaCard)
 
         // Realtime fast-capture card (MediaProjection) for games / low-latency control.
-        val captureCard = makeCard(Color.parseColor("#22D3EE"))
+        val captureCard = makeCard()
         captureCard.addView(TextView(this).apply {
             text = "Realtime fast capture"
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(ink)
         })
         captureCard.addView(TextView(this).apply {
             text = "One-time screen-share consent unlocks a high-frame-rate feed (no 3 fps screenshot limit). Required for smooth game vision, live streaming and on-device reflexes. A persistent notification shows while capture is active."
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(muted)
             setPadding(0, dp(6), 0, dp(10))
         })
-        captureCard.addView(makeButton("Enable fast capture", "#22D3EE") {
+        captureCard.addView(makeButton("Enable fast capture", blue, surface) {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
             captureLauncher.launch(mpm.createScreenCaptureIntent())
         }.apply {
@@ -438,34 +569,34 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         })
-        captureCard.addView(makeButton("Stop fast capture", "#334155", "#F8FAFC") {
+        captureCard.addView(makeButton("Stop fast capture", sky, blue) {
             com.cid0980.connectwin.realtime.ScreenCaptureService.stop(this)
             Toast.makeText(this, "Fast capture stopped", Toast.LENGTH_SHORT).show()
         })
-        root.addView(captureCard)
+        settings.addView(captureCard)
 
         // 2. Android 13-16 Restricted Settings Helper Card
         if (Build.VERSION.SDK_INT >= 33) {
-            val restrictCard = makeCard(Color.parseColor("#F59E0B"))
+            val restrictCard = makeCard()
             restrictCard.addView(TextView(this).apply {
-                text = "Android 13–16 Sideload Unlock (One-Time)"
+                text = "Restricted settings · Android 13–16"
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#FBBF24"))
+                setTextColor(berry)
             })
             restrictCard.addView(TextView(this).apply {
                 text = "If Accessibility or Notification toggle says 'Restricted setting', tap below -> tap ⋮ (top-right menu) -> 'Allow restricted settings'."
                 textSize = 12.5f
-                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextColor(ink)
                 setPadding(0, dp(4), 0, dp(10))
             })
-            restrictCard.addView(makeButton("Open Connect-win App Info", "#F59E0B") {
+            restrictCard.addView(makeButton("Open Connect-win App Info", rose, berry) {
                 val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                     data = Uri.fromParts("package", packageName, null)
                 }
                 startActivity(i)
             })
-            root.addView(restrictCard)
+            access.addView(restrictCard)
         }
 
         // 3. Interactive Permissions Checklist Card
@@ -476,36 +607,37 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(8))
         }
         permHeader.addView(TextView(this).apply {
-            text = "Permissions Control Center"
+            text = "Permissions"
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(ink)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        permHeader.addView(makeButton("Grant Runtime All", "#1E293B", "#38BDF8") {
+        permCard.addView(permHeader)
+        permCard.addView(makeButton("Grant Runtime All", sky, blue) {
             requestAllRuntimePerms()
         })
-        permCard.addView(permHeader)
 
         permsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         permCard.addView(permsContainer)
-        root.addView(permCard)
+        access.addView(permCard)
 
         // 4. Tunnel & Startup Settings Card
         val cfgCard = makeCard()
         cfgCard.addView(TextView(this).apply {
-            text = "Tunnel & Boot Options"
+            text = "Tunnel & startup"
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(ink)
             setPadding(0, 0, 0, dp(8))
         })
 
         val swBoot = Switch(this).apply {
+            minimumHeight = dp(48)
             text = "Auto-start Bridge on Phone Boot"
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(ink)
             isChecked = BridgeState.isAutoBoot(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->
                 BridgeState.setAutoBoot(this@MainActivity, checked)
@@ -517,12 +649,12 @@ class MainActivity : AppCompatActivity() {
         cfgCard.addView(TextView(this).apply {
             text = "Named Cloudflare Tunnel Token (leave empty for free Quick Tunnel):"
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(muted)
         })
         etNamedToken = EditText(this).apply {
             hint = "eyJhIjoi... (optional permanent tunnel token)"
-            setHintTextColor(Color.parseColor("#475569"))
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(muted)
+            setTextColor(ink)
             textSize = 13f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             setText(BridgeState.getNamedTunnelToken(this@MainActivity))
@@ -531,8 +663,8 @@ class MainActivity : AppCompatActivity() {
 
         etCustomHost = EditText(this).apply {
             hint = "https://mobile.yourdomain.com (optional display URL)"
-            setHintTextColor(Color.parseColor("#475569"))
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(muted)
+            setTextColor(ink)
             textSize = 13f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setText(BridgeState.getCustomHostname(this@MainActivity))
@@ -542,19 +674,20 @@ class MainActivity : AppCompatActivity() {
         cfgCard.addView(TextView(this).apply {
             text = "Tunnel protocol (Auto = QUIC, falls back to HTTP/2 if your network blocks it):"
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(muted)
             setPadding(0, dp(10), 0, 0)
         })
         val protoLabels = mapOf("auto" to "Auto", "quic" to "QUIC", "http2" to "HTTP/2")
         val currentProto = BridgeState.getTunnelProtocol(this)
-        val rgProto = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val rgProto = RadioGroup(this).apply { orientation = if (resources.configuration.screenWidthDp < 375 || resources.configuration.fontScale > 1.15f) RadioGroup.VERTICAL else RadioGroup.HORIZONTAL }
         val protoIds = mutableMapOf<Int, String>()
         BridgeState.TUNNEL_PROTOCOLS.forEach { proto ->
             val rb = RadioButton(this).apply {
                 id = View.generateViewId()
                 text = protoLabels[proto] ?: proto
-                setTextColor(Color.parseColor("#CBD5E1"))
-                setPadding(0, 0, dp(12), 0)
+                setTextColor(ink)
+                minimumHeight = dp(48)
+                setPadding(0, 0, dp(8), 0)
             }
             protoIds[rb.id] = proto
             rgProto.addView(rb)
@@ -562,7 +695,7 @@ class MainActivity : AppCompatActivity() {
         }
         cfgCard.addView(rgProto)
 
-        cfgCard.addView(makeButton("Save Tunnel Config & Reconnect", "#334155", "#F8FAFC") {
+        cfgCard.addView(makeButton("Save Tunnel Config & Reconnect", sky, blue) {
             BridgeState.setNamedTunnelToken(this, etNamedToken.text.toString())
             BridgeState.setCustomHostname(this, etCustomHost.text.toString())
             protoIds[rgProto.checkedRadioButtonId]?.let { BridgeState.setTunnelProtocol(this, it) }
@@ -576,52 +709,42 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         })
-        root.addView(cfgCard)
+        settings.addView(cfgCard)
 
         // 5. Live Audit Log Card
         val auditCard = makeCard()
-        auditCard.addView(TextView(this).apply {
-            text = "Live Audit Log"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setPadding(0, 0, 0, dp(6))
-        })
+        auditCard.addView(heading("Live audit log", R.drawable.ic_log))
         tvAudit = TextView(this).apply {
             text = "No activity yet."
-            textSize = 11.5f
+            setLineSpacing(dp(4).toFloat(), 1f)
+            textSize = 12.5f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(muted)
         }
         auditCard.addView(tvAudit)
-        root.addView(auditCard)
+        bridge.addView(auditCard)
 
-        return scroll
+        return shell(listOf(bridge, companionPage, access, settings))
     }
 
     private fun observeState() {
         lifecycleScope.launch {
             BridgeState.snapshot.collectLatest { snap ->
-                if (snap.running) {
-                    val connected = snap.tunnelUrl != null || snap.tunnelStatus.startsWith("Connected")
-                    tvStatusBadge.text = if (connected) "LIVE" else "STARTING"
-                    tvStatusBadge.background = pillBg(
-                        Color.parseColor(if (connected) "#10B981" else "#F59E0B")
-                    )
-                    tvTunnelUrl.text = "URL: ${snap.tunnelUrl ?: snap.tunnelStatus}"
-                    btnStartStop.text = "Stop Bridge"
-                    btnStartStop.background = pillBg(Color.parseColor("#EF4444"))
-                    btnStartStop.setTextColor(Color.WHITE)
-                } else {
-                    tvStatusBadge.text = "STOPPED"
-                    tvStatusBadge.background = pillBg(Color.parseColor("#334155"))
-                    tvTunnelUrl.text = "Tunnel URL: Stopped"
-                    btnStartStop.text = "Start Bridge & Tunnel"
-                    btnStartStop.background = pillBg(Color.parseColor("#10B981"))
-                    btnStartStop.setTextColor(Color.parseColor("#0B0F17"))
+                val connected = snap.running && (snap.tunnelUrl != null || snap.tunnelStatus.startsWith("Connected"))
+                val badge = if (connected) "LIVE" else if (snap.running) "STARTING" else "STOPPED"
+                if (tvStatusBadge.tag != badge) {
+                    tvStatusBadge.tag = badge
+                    tvStatusBadge.text = badge
+                    tvStatusBadge.background = rounded(if (connected) mint else if (snap.running) rose else surface, 18)
+                    tvStatusBadge.setTextColor(if (connected) pine else if (snap.running) berry else muted)
+                    heroStatus.text = if (connected) "Connected" else if (snap.running) "Starting" else "Offline"
+                    btnStartStop.text = if (snap.running) "Stop Bridge" else "Start Bridge & Tunnel"
+                    if (snap.running) styleButton(btnStartStop, rose, berry) else styleButton(btnStartStop, blue, surface)
                 }
+                heroCount.text = "${snap.requestCount} " + if (snap.requestCount.toLong() == 1L) "request" else "requests"
+                tvTunnelUrl.text = if (snap.running) "URL: ${snap.tunnelUrl ?: snap.tunnelStatus}" else "Tunnel URL: Stopped"
                 tvToken.text = "Token: ${BridgeState.getOrCreateToken(this@MainActivity)}"
-                tvStats.text = "Local: 127.0.0.1:${BridgeState.HTTP_PORT} · Status: ${snap.tunnelStatus} · Requests: ${snap.requestCount}"
+                tvStats.text = "Local: 127.0.0.1:${BridgeState.HTTP_PORT} · Status: ${snap.tunnelStatus}"
             }
         }
 
@@ -735,19 +858,19 @@ class MainActivity : AppCompatActivity() {
                 text = r.title
                 textSize = 13.5f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#F8FAFC"))
+                setTextColor(ink)
             })
             textCol.addView(TextView(this).apply {
                 text = r.sub
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 12.5f
+                setTextColor(muted)
             })
 
             val badge = makeButton(
                 if (r.granted) "READY" else "GRANT",
-                if (r.granted) "#064E3B" else "#06B6D4",
-                if (r.granted) "#34D399" else "#0B0F17"
-            ) { r.act() }
+                if (r.granted) mint else sky,
+                if (r.granted) pine else blue
+            ) { r.act() }.apply { layoutParams = LinearLayout.LayoutParams(wrap, wrap) }
 
             rowView.addView(textCol)
             rowView.addView(badge)
