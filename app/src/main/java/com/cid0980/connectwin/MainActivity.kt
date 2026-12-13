@@ -240,7 +240,10 @@ class MainActivity : AppCompatActivity() {
         // Port of agent_bridge/overlay_char.py: same 7 frames, same mood logic.
         // Needs a one-time "Display over other apps" grant, which only the user
         // can give on the device.
-        val btnMahiru = makeButton(
+        // `lateinit var` because the click listener has to flip its own label,
+        // and a `val` cannot be referenced inside its own initialiser.
+        lateinit var btnMahiru: Button
+        btnMahiru = makeButton(
             if (OverlayPermission.has(this)) "Hide Mahiru" else "Show Mahiru",
             "#8B5CF6"
         ) {
