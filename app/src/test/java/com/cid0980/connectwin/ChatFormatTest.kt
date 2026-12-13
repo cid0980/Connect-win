@@ -21,9 +21,25 @@ class ChatFormatTest {
         assertThrows(IllegalArgumentException::class.java) { TaskSteps(listOf(""),0) }
         val steps=TaskSteps(listOf("Check","Build"),1)
         AgentActivity.setAgent("working","Build",100,steps=steps)
-        AgentActivity.setAgent("working","Build",110)
-        assertEquals(steps,AgentActivity.steps())
-        AgentActivity.setAgent("idle","",120)
-        assertNull(AgentActivity.steps())
+        AgentActivity.setAgent("working","",110)
+        assertEquals(steps,AgentActivity.taskSnapshot(110).second)
+        assertNull(AgentActivity.taskSnapshot(400000).second)
+        AgentActivity.setAgent("working","Build",400010,steps=steps)
+        AgentActivity.setAgent("working","Another task",400020)
+        assertNull(AgentActivity.taskSnapshot(400020).second)
+        AgentActivity.setAgent("idle","",400030)
+    }
+    @Test fun clearDoesNotBypassUrgentAck() {
+        val inbox=ChatInbox()
+        inbox.append("normal",false)
+        val urgent=inbox.append("wait",false,true)
+        inbox.clearHistory()
+        assertFalse(inbox.resume())
+        assertEquals(urgent,inbox.deliver().single())
+        inbox.ack(setOf(urgent.id))
+        inbox.clearHistory()
+        assertTrue(inbox.rows.isEmpty())
+        assertTrue(inbox.held)
+        assertTrue(inbox.resume())
     }
 }

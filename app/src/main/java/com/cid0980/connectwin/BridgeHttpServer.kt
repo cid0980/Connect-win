@@ -1059,8 +1059,11 @@ class BridgeHttpServer(
             val progress = if (b.has("steps")) {
                 val items = requireNotNull(b.optJSONArray("steps")) { "steps must be an array" }
                 require(items.length() in 1..8 && b.has("completed")) { "Expected 1–8 steps and a completed count" }
-                TaskSteps((0 until items.length()).map { requireNotNull(items.opt(it) as? String) }, b.optInt("completed", -1))
-            } else null
+                TaskSteps((0 until items.length()).map { requireNotNull(items.opt(it) as? String) }, (b.opt("completed") as? Int) ?: -1)
+            } else {
+                require(!b.has("completed")) { "completed requires steps" }
+                null
+            }
             val snap = AgentActivity.setAgent(state, message, now, ttl, progress)
             when (snap.state) {
                 "working" -> CompanionSignals.gate.working(now, (snap.expiresInSeconds ?: 6) * 1000L)

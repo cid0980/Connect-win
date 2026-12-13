@@ -71,7 +71,7 @@ internal object LiveChat {
         if (urgent) interrupt(false)
         save()
     }
-    @Synchronized fun clear() { box.rows.clear(); save() }
+    @Synchronized fun clear() { box.clearHistory(); save() }
     @Synchronized fun delete(id: Long) {
         if (box.rows.removeAll { it.id == id && !(!it.agent && it.urgent && !it.read) }) save()
     }

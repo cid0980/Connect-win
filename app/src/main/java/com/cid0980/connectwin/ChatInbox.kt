@@ -11,6 +11,7 @@ internal class ChatInbox(var next: Long = 1, initial: String = "running") {
     val unanswered get() = rows.filter { !it.agent && !it.read }
     val urgentPending get() = rows.any { it.urgent && !it.read }
     fun hold(stop: Boolean) { if (stop || state != "stopped") state = if (stop) "stopped" else "paused" }
+    fun clearHistory() { rows.removeAll { !it.urgent || it.read } }
     fun resume(): Boolean {
         if (urgentPending) return false
         state = "running"

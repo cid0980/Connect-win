@@ -193,6 +193,10 @@ def cmd_activity(c, args):
         print(json.dumps(c.http("GET", "/agent/status"), indent=2))
         return
     body = {"state": args.state, "message": args.message or ""}
+    if args.step or args.completed is not None:
+        if not args.step or args.completed is None or not 0 <= args.completed <= len(args.step) <= 8:
+            _die("provide 1-8 --step labels and a valid --completed count")
+        body.update(steps=args.step, completed=args.completed)
     if args.ttl_ms is not None:
         body["ttl_ms"] = args.ttl_ms
     print(json.dumps(c.http("POST", "/agent/status", body=body), indent=2))
@@ -433,6 +437,8 @@ def build_parser():
     sp.add_argument("state", nargs="?", choices=["working", "paused", "idle", "done"], default="working")
     sp.add_argument("--message", default="")
     sp.add_argument("--ttl-ms", type=int, default=None)
+    sp.add_argument("--step", action="append", help="repeat for each task label")
+    sp.add_argument("--completed", type=int, help="number of verified steps")
     sp.add_argument("--get", action="store_true")
 
     sp = sub.add_parser("heartbeat", help="repeat a working heartbeat until Ctrl-C")

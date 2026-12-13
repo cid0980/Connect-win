@@ -110,7 +110,7 @@ internal class ChatScreen(private val ctx: MainActivity, private val collapse: (
             PopupMenu(ctx,more).apply {
                 menu.add("Jump to latest");menu.add("Clear chat history")
                 setOnMenuItemClickListener { item ->
-                    if(item.title=="Jump to latest") latest() else confirm("Clear chat history?","Delete all messages, including unread ones? Automation holds stay in place.") { LiveChat.clear() }
+                    if(item.title=="Jump to latest") latest() else confirm("Clear chat history?","Delete history? Unacknowledged urgent messages and automation holds will stay.") { LiveChat.clear() }
                     true
                 }
             }.show()
@@ -298,8 +298,7 @@ internal class ChatScreen(private val ctx: MainActivity, private val collapse: (
     private fun highlight(s:String)=SpannableString(s).apply {
         syntax.findAll(s).forEach {setSpan(ForegroundColorSpan(if(it.value.first().isDigit())pine else berry),it.range.first,it.range.last+1,33)}
     }
-    private fun task(a:AgentActivityTracker.Snapshot,online:Boolean) {
-        val steps=AgentActivity.steps()
+    private fun task(a:AgentActivityTracker.Snapshot,online:Boolean,steps:TaskSteps?) {
         val key="${a.state}:${a.message}:$online:${LiveChat.held}:${CallPause.active}:$steps:${query.isEmpty()}"
         if(key==lastTask)return
         lastTask=key;statusCard.removeAllViews()
@@ -319,7 +318,7 @@ internal class ChatScreen(private val ctx: MainActivity, private val collapse: (
     fun refresh() {
         if(!visible)return
         val online=BridgeState.snapshot.value.copyUrl()!=null
-        val a=AgentActivity.snapshot(SystemClock.elapsedRealtime())
+        val (a,steps)=AgentActivity.taskSnapshot(SystemClock.elapsedRealtime())
         val title=when {
             CallPause.active->"Paused for call"
             LiveChat.state()=="stopped"->"Automation stopped"
@@ -333,7 +332,7 @@ internal class ChatScreen(private val ctx: MainActivity, private val collapse: (
         if(status.text!=title){status.text=title;status.setTextColor(if(online && !LiveChat.held)pine else muted)}
         val action=if(LiveChat.held)"Resume" else "Pause"
         if(pause.text!=action){pause.text=action;pause.setCompoundDrawablesRelativeWithIntrinsicBounds(if(LiveChat.held)R.drawable.ic_play else R.drawable.ic_pause,0,0,0)}
-        task(a,online)
+        task(a,online,steps)
         val read=ctx.hasWindowFocus() && query.isEmpty() && follow && !ctx.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
         if(revision==LiveChat.revision && !(read && LiveChat.replies>0))return
         revision=LiveChat.revision

@@ -75,7 +75,7 @@ internal class ChatPanel(private val ctx: Context, private val wm: WindowManager
             if (now < confirmUntil) {
                 LiveChat.clear(); confirmUntil=0L; tick()
             } else {
-                confirmUntil=now+4500; toast("Tap Clear again to erase all messages. Pauses stay active.")
+                confirmUntil=now+4500; toast("Tap Clear again to erase history. Pending urgent messages and pauses stay.")
             }
         },dp(62),dp(42))
         head.addView(button("×",blue,sky) { close() }.apply { contentDescription="Close chat";textSize=22f },dp(42),dp(42))
