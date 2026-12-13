@@ -751,6 +751,17 @@ class MainActivity : AppCompatActivity() {
         developer.addView(label("Connect-win  ·  v${BridgeState.VERSION}", 14f, muted).apply {
             setPadding(0, dp(4), 0, dp(6))
         })
+        val repository = "https://github.com/cid0980/Connect-win"
+        val revision = BuildConfig.GIT_REVISION
+        val branch = BuildConfig.GIT_REF.ifBlank { "Local build" }
+        developer.addView(label("Repository  ·  cid0980/Connect-win", 14f, ink))
+        developer.addView(label("Git ref  ·  $branch", 14f, muted))
+        if (revision.isNotBlank()) {
+            developer.addView(label("Commit  ·  ${revision.take(8)}", 14f, muted).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+            })
+        }
         fun developerLink(title: String, url: String) {
             developer.addView(makeButton(title) {
                 try {
@@ -761,7 +772,8 @@ class MainActivity : AppCompatActivity() {
             })
         }
         developerLink("GitHub profile", "https://github.com/cid0980")
-        developerLink("Project source", "https://github.com/cid0980/Connect-win")
+        developerLink("Project source", repository)
+        if (revision.isNotBlank()) developerLink("View build commit", "$repository/commit/$revision")
         settings.addView(developer)
 
         // 5. Live Audit Log Card

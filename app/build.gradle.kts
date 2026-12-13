@@ -7,12 +7,19 @@ android {
     namespace = "com.cid0980.connectwin"
     compileSdk = 34
 
+    buildFeatures { buildConfig = true }
+
     defaultConfig {
         applicationId = "com.cid0980.connectwin"
         minSdk = 30
         targetSdk = 34
-        versionCode = 29
-        versionName = "1.9.4"
+        versionCode = 30
+        versionName = "1.9.5"
+        val revision = System.getenv("GITHUB_SHA")?.takeIf { it.matches(Regex("[a-fA-F0-9]{40}")) }.orEmpty()
+        val ref = System.getenv("GITHUB_REF")?.removePrefix("refs/heads/")
+            ?.takeIf { it.matches(Regex("[a-zA-Z0-9._/-]+")) }.orEmpty()
+        buildConfigField("String", "GIT_REVISION", "\"$revision\"")
+        buildConfigField("String", "GIT_REF", "\"$ref\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
