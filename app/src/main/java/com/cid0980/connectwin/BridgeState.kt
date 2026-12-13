@@ -35,7 +35,7 @@ internal fun BridgeSnapshot.copyUrl(): String? {
 }
 
 object BridgeState {
-    const val VERSION = "1.9.6"
+    const val VERSION = "1.9.7"
     const val HTTP_PORT = 8765
     private const val PREFS_NAME = "connect_win_prefs"
     private const val KEY_TOKEN = "bridge_token"

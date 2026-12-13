@@ -9,6 +9,8 @@ import kotlin.math.*
 
 /** Single stage for speech, idle and typing. The mouth is drawn once, after the arms. */
 internal class ReactionArt(private val res: Resources) {
+    private val desk = DeskScreen(res)
+    private var deskMode = "idle"
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val curve = Path()
     private val vertices = FloatArray(33 * 25 * 2)
@@ -30,7 +32,8 @@ internal class ReactionArt(private val res: Resources) {
     private var breath = 0f
     private var eyelids = 0f
 
-    fun draw(c: Canvas, target: Cue?, mouth: Int, keys: Boolean, forceBlink: Boolean): Boolean {
+    fun draw(c: Canvas, target: Cue?, mouth: Int, keys: Boolean, forceBlink: Boolean, mode: String): Boolean {
+        deskMode = mode
         val now = SystemClock.elapsedRealtime()
         val dt = if (last == 0L) 0L else now - last
         last = now
@@ -112,6 +115,7 @@ internal class ReactionArt(private val res: Resources) {
             vertices[index++] = y + dy * weight + lid + breath * head + fingers
         }
         c.drawBitmapMesh(sprite, 32, 24, vertices, 0, null, 0, ink)
+        desk.draw(c, current, deskMode, now)
         if (cue == Cue.CALL || cue == Cue.BACK) {
             c.save()
             val incoming = cue == Cue.CALL

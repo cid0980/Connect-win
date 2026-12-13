@@ -46,7 +46,9 @@ class MahiruView(context: Context) : android.view.View(context) {
             MahiruState.State()
         }
 
-        val newMode = MahiruState.modeFor(st, now)
+        val recent = MahiruState.modeFor(st, now)
+        val newMode = if (recent == "idle" && CompanionSignals.gate.busy(android.os.SystemClock.elapsedRealtime()))
+            "other" else recent
         val ev = st.events.lastOrNull()
         if (ev != null) lastEventTs = ev.ts
         if (newMode != mode) {
@@ -79,21 +81,8 @@ class MahiruView(context: Context) : android.view.View(context) {
         }
         val typing = active == "busy_a" || active == "busy_b" ||
             mode in typingModes
-        if (art.draw(canvas, cue, mouth, typing, false)) {
+        if (art.draw(canvas, cue, mouth, typing, false, mode)) {
             postInvalidateDelayed(30)
-        }
-        if (reaction == null && (active.startsWith("busy") || active == "error" || active == "sleepy")) {
-            val message = when (active) {
-                "busy_a" -> "> _"
-                "busy_b" -> ">> _"
-                "error" -> "!"
-                "sleepy" -> "Zzz"
-                else -> "..."
-            }
-            textPaint.textSize = 22f
-            textPaint.typeface = Typeface.MONOSPACE
-            textPaint.color = if (active == "error") 0xffff96a4.toInt() else 0xff9adeff.toInt()
-            canvas.drawText(message, 79f - textPaint.measureText(message) / 2, 186f, textPaint)
         }
         canvas.restore()
         drawBubble(canvas)
