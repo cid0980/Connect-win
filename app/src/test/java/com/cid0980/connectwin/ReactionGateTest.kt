@@ -109,6 +109,27 @@ class ReactionGateTest {
         assertNull(g.touch(110, 0, false, 101))
         assertEquals(ReactionGate.Hint.WAIT, g.touch(250, 0, true, 240))
         assertNull(g.touch(255, 5, true, 240))
-        assertEquals(mapOf("physical" to 1L, "unconfirmed" to 1L, "hints" to 1L), g.counts())
+        assertEquals(mapOf("physical" to 1L, "unconfirmed" to 1L, "hints" to 1L, "bridge" to 0L, "inferred" to 0L), g.counts())
+    }
+    @Test fun maskedIndependentDownDuringSwipe() {
+        val g = ReactionGate()
+        g.dispatch(100, 1350)
+        assertNull(g.touch(130, 5, false, 125, true))
+        assertNull(g.touch(160, 35, false, 125, true))
+        assertEquals(ReactionGate.Hint.WAIT, g.touch(350, 0, false, 350, true))
+        assertNull(g.touch(365, 15, false, 350, true))
+        assertEquals(1L, g.counts()["inferred"])
+        assertEquals(1L, g.counts()["bridge"])
+    }
+    @Test fun bridgeOnlyAndScheduledStrokesDoNotWarn() {
+        val g = ReactionGate()
+        g.dispatch(100, 2000, listOf(0L, 1200L))
+        for (at in listOf(110L, 110L, 1310L, 1310L)) assertNull(g.touch(at, 0, false, at, true))
+        g.dispatch(2600, 60)
+        assertNull(g.touch(2630, 0, false, 2630, true))
+        assertNull(g.touch(2650, 0, false, 2650, true))
+        assertEquals(0L, g.counts()["hints"])
+        g.stop()
+        assertNull(g.touch(2900, 0, false, 2900, true))
     }
 }

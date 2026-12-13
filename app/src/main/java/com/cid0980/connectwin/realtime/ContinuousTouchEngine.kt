@@ -219,6 +219,7 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
         val dur = tickMs
         val builder = GestureDescription.Builder()
         var any = false
+        var freshDown = false
         for (p in pointers.values) {
             val path = Path().apply {
                 moveTo(p.x, p.y)
@@ -234,12 +235,14 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
             val stroke = try {
                 val prev = p.prev
                 if (prev == null) {
+                    freshDown = true
                     GestureDescription.StrokeDescription(path, 0L, dur, willContinue)
                 } else {
                     prev.continueStroke(path, 0L, dur, willContinue)
                 }
             } catch (t: Throwable) {
                 // If continuation is rejected, fall back to a fresh stroke.
+                freshDown = true
                 GestureDescription.StrokeDescription(path, 0L, dur, willContinue)
             }
             p.next = stroke
@@ -250,7 +253,9 @@ class ContinuousTouchEngine(private val service: AccessibilityService) {
 
         dispatching = true
         (service as? com.cid0980.connectwin.BridgeAccessibilityService)?.invalidateShotCache()
-        com.cid0980.connectwin.overlay.CompanionSignals.gate.gesture(android.os.SystemClock.elapsedRealtime(), dur.toLong())
+        com.cid0980.connectwin.overlay.CompanionSignals.gate.dispatch(
+            android.os.SystemClock.elapsedRealtime(), dur.toLong(), if (freshDown) listOf(0L) else emptyList()
+        )
         val ok = service.dispatchGesture(builder.build(), object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 handler.post { onTickDone(true) }

@@ -184,7 +184,10 @@ class MahiruOverlayService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || viewTesting()) return
         if (view?.reaction == Cue.WAIT && speech.playing()) return
-        when (gate.touch(now, SystemClock.uptimeMillis() - e.eventTime, physicalFinger(e), e.downTime)) {
+        val screenDown = e.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN) ||
+            (e.actionMasked == MotionEvent.ACTION_OUTSIDE && e.source == 0)
+        when (gate.touch(now, SystemClock.uptimeMillis() - e.eventTime, physicalFinger(e),
+            e.downTime.takeIf { it > 0L } ?: e.eventTime, screenDown)) {
             ReactionGate.Hint.WAIT -> say(Cue.WAIT)
             ReactionGate.Hint.REPEAT -> say(Cue.REPEAT)
             null -> Unit

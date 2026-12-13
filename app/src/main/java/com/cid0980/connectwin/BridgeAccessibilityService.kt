@@ -640,9 +640,11 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
         invalidateShotCache()
         if (CallPause.blocked) return false
-        com.cid0980.connectwin.overlay.CompanionSignals.gate.gesture(
+        val strokes = (0 until gesture.strokeCount).map { gesture.getStroke(it) }
+        com.cid0980.connectwin.overlay.CompanionSignals.gate.dispatch(
             android.os.SystemClock.elapsedRealtime(),
-            (0 until gesture.strokeCount).maxOfOrNull { gesture.getStroke(it).let { s -> s.startTime + s.duration } } ?: 0L
+            strokes.maxOfOrNull { it.startTime + it.duration } ?: 0L,
+            strokes.map { it.startTime }
         )
         val dispatched = dispatchGesture(
             gesture,
