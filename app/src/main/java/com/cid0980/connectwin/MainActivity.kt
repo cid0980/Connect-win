@@ -281,7 +281,8 @@ class MainActivity : AppCompatActivity() {
         stack.addView(chatScreen.root, android.widget.FrameLayout.LayoutParams(fill, fill))
         val screens = mutableListOf<View>().apply { addAll(scrolls); add(2,chatScreen.root) }
         outer.addView(stack, LinearLayout.LayoutParams(fill, 0, 1f))
-        outer.addView(View(this).apply { setBackgroundColor(border) }, LinearLayout.LayoutParams(fill, dp(1)))
+        val navDivider = View(this).apply { setBackgroundColor(border) }
+        outer.addView(navDivider, LinearLayout.LayoutParams(fill, dp(1)))
         val nav = LinearLayout(this).apply {
             setBackgroundColor(surface)
             setPadding(dp(6), dp(7), dp(6), dp(7))
@@ -298,6 +299,25 @@ class MainActivity : AppCompatActivity() {
                 nav.addView(this, LinearLayout.LayoutParams(0, wrap, 1f).apply { marginStart = dp(2); marginEnd = dp(2) })
             }
         }
+        // adjustResize keeps the composer above the IME. Hide only Chat's tab strip
+        // while typing or searching; focus alone stays true after Back dismisses the IME.
+        fun updateNavigation() {
+            val ime = outer.rootWindowInsets
+            val typing = pageIndex == 2 && ime != null &&
+                ime.isVisible(android.view.WindowInsets.Type.ime()) &&
+                ime.getInsets(android.view.WindowInsets.Type.ime()).bottom > 0
+            val visibility = if (typing) View.GONE else View.VISIBLE
+            if (nav.visibility != visibility) {
+                nav.visibility = visibility
+                navDivider.visibility = visibility
+            }
+        }
+        outer.setOnApplyWindowInsetsListener { view, insets ->
+            updateNavigation()
+            view.onApplyWindowInsets(insets)
+        }
+        // Some decor layouts consume IME insets before dispatch to child views.
+        outer.viewTreeObserver.addOnGlobalLayoutListener { updateNavigation() }
         fun select(index: Int) {
             if (pageIndex == 1 && index != 1) MahiruOverlayService.stopPreview()
             if (pageIndex == 2 && index != 2) chatScreen.leave()
@@ -305,6 +325,7 @@ class MainActivity : AppCompatActivity() {
             if (index == 2) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             pageIndex = index
+            updateNavigation()
             tabs.forEachIndexed { i, tab ->
                 val active = i == index
                 val tint = if (!active) muted else if (i == 1) berry else blue
