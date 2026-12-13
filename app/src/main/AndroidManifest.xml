@@ -139,5 +139,18 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+
+        <!-- Mahiru: floating desktop-companion port. Same 7 frames, same mood
+             logic as overlay_char.py. Runs only when the user taps Show. -->
+        <service
+            android:name=".overlay.MahiruOverlayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating companion overlay" />
+        </service>
     </application>
 </manifest>

@@ -30,6 +30,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import com.cid0980.connectwin.overlay.MahiruOverlayService
+import com.cid0980.connectwin.overlay.OverlayPermission
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -233,6 +235,37 @@ class MainActivity : AppCompatActivity() {
         btnRow.addView(btnCopy)
         btnRow.addView(btnRotate)
         connCard.addView(btnRow)
+
+        // ---- Mahiru floating companion --------------------------------------
+        // Port of agent_bridge/overlay_char.py: same 7 frames, same mood logic.
+        // Needs a one-time "Display over other apps" grant, which only the user
+        // can give on the device.
+        val btnMahiru = makeButton(
+            if (OverlayPermission.has(this)) "Hide Mahiru" else "Show Mahiru",
+            "#8B5CF6"
+        ) {
+            if (!OverlayPermission.has(this)) {
+                OverlayPermission.request(this)
+                OverlayPermission.oemHint()?.let {
+                    Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+                }
+            } else if (MahiruOverlayService.isRunning) {
+                MahiruOverlayService.stop(this)
+                btnMahiru.text = "Show Mahiru"
+            } else {
+                // point her at this phone's own bridge
+                MahiruOverlayService.bridgeUrl = "http://127.0.0.1:${BridgeState.HTTP_PORT}"
+                MahiruOverlayService.bridgeToken = BridgeState.getOrCreateToken(this)
+                MahiruOverlayService.start(this)
+                btnMahiru.text = "Hide Mahiru"
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        connCard.addView(btnMahiru)
         root.addView(connCard)
 
         // Local, best-effort monitor; no conversation content is saved or transmitted.
