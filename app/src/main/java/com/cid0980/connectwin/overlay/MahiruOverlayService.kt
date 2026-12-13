@@ -1,6 +1,8 @@
 package com.cid0980.connectwin.overlay
 
 import android.app.Notification
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.cid0980.connectwin.BridgeState
 import com.cid0980.connectwin.CallPause
 import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
@@ -46,16 +48,22 @@ class MahiruOverlayService : Service() {
         /** True while the overlay view is attached; drives the toggle button. */
         @Volatile var isRunning: Boolean = false
 
-        fun start(ctx: Context, demo: Boolean = false, size: Float = 0f) {
-            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("demo", demo).putExtra("size", size)
+        fun start(ctx: Context, size: Float = 0f) {
+            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("size", size)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
             else ctx.startService(i)
         }
 
-        fun preview(ctx: Context, cue: Cue) {
-            ctx.startForegroundService(Intent(ctx, MahiruOverlayService::class.java)
-                .setAction(ACTION_SHOW).putExtra("preview", cue.name))
+        private val previewState = MutableStateFlow<PreviewSequence<Cue>?>(null)
+        val previewProgress = previewState.asStateFlow()
+
+        fun preview(ctx: Context, cue: Cue? = null) {
+            if (CallPause.active) return
+            previewState.value = PreviewSequence(if (cue == null) Cue.values().toList() else listOf(cue))
+            start(ctx)
         }
+
+        fun stopPreview() { previewState.value = null }
 
         fun stop(ctx: Context) {
             ctx.startService(Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_HIDE))
@@ -92,6 +100,43 @@ class MahiruOverlayService : Service() {
     private val battery by lazy { getSystemService(android.os.BatteryManager::class.java) }
     private val minimize = Runnable { view?.mini = true; layout(); save() }
 
+    private var activePreview: PreviewSequence<Cue>? = null
+    private var previewStart = 0L
+    private var quietSince: Long? = null
+    private var previousMini = false
+
+    private fun finishPreview() {
+        stopPreview()
+        if (activePreview == null) return
+        activePreview = null
+        clearLine()
+        view?.keepScreenOn = false
+        if (previousMini) { view?.mini = true; layout() }
+        sleepAt = SystemClock.elapsedRealtime() + 25_000L
+    }
+
+    private fun updatePreview(now: Long) {
+        var requested = previewState.value
+        if (requested == null) { finishPreview(); return }
+        if (requested === activePreview) {
+            speech.sync()
+            if (!options.getBoolean("bubbles", true)) caption.hide()
+            view?.mouth = speech.mouth()
+            // Count silence only after the player has actually completed preparation/playback.
+            quietSince = if (speech.pending()) null else quietSince ?: now
+            val quiet = quietSince ?: return
+            if (!requested.ready(now - previewStart, now - quiet)) return
+            requested = requested.next() ?: run { finishPreview(); return }
+            previewState.value = requested
+        }
+        if (activePreview == null) previousMini = view?.mini == true
+        activePreview = requested
+        view?.keepScreenOn = true
+        previewStart = now
+        quietSince = null
+        say(requested.cue, true)
+    }
+
     private fun clearLine() {
         caption.hide()
         speech.stop()
@@ -103,10 +148,9 @@ class MahiruOverlayService : Service() {
     private fun say(cue: Cue, preview: Boolean = false) {
         val v = view ?: return
         if (CallPause.active && (cue != Cue.CALL || preview)) return
-        if (!preview && (!options.getBoolean(cue.name, true) || v.testing)) return
+        if (!preview && (!options.getBoolean(cue.name, true) || viewTesting())) return
         if (preview || cue == Cue.RESTORE) {
             handler.removeCallbacks(minimize)
-            v.endTest()
             v.mini = false
             layout()
         }
@@ -119,7 +163,7 @@ class MahiruOverlayService : Service() {
 
     private fun reactToTouch() {
         val now = SystemClock.elapsedRealtime()
-        if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || view?.testing == true) return
+        if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || viewTesting()) return
         if (view?.reaction == Cue.WAIT && speech.playing()) return
         when (gate.touch(now)) {
             ReactionGate.Hint.WAIT -> say(Cue.WAIT)
@@ -133,11 +177,11 @@ class MahiruOverlayService : Service() {
         val paused = CallPause.active
         val ring = CallPause.ringing
         val interactive = power.isInteractive && !lock.isKeyguardLocked
+        if (paused || !interactive) finishPreview()
         if (paused != wasPaused || ring != wasRinging) {
             clearLine()
             if (paused) {
                 handler.removeCallbacks(minimize)
-                view?.endTest()
                 if (ring) say(Cue.CALL)
                 else if (options.getBoolean(Cue.CALL.name, true)) view?.reaction = Cue.CALL
             } else if (wasPaused && interactive) say(Cue.BACK)
@@ -146,6 +190,12 @@ class MahiruOverlayService : Service() {
         }
         val done = gate.completedAt
         val start = gate.startedAt
+        if (!paused && interactive && viewTesting()) {
+            lastDone = done
+            lastStart = start
+            updatePreview(now)
+            return
+        }
         if (!interactive) {
             if (awayAt < 0) awayAt = now
             if (!paused && dismissAt > 0) clearLine()
@@ -188,7 +238,7 @@ class MahiruOverlayService : Service() {
         }
     }
 
-    private fun viewTesting() = view?.testing == true
+    private fun viewTesting() = activePreview != null || previewState.value != null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -218,17 +268,13 @@ class MahiruOverlayService : Service() {
                 startForeground(NOTIF_ID, buildNotification())
                 show()
                 val preset = intent?.getFloatExtra("size", 0f) ?: 0f
-                val demo = intent?.getBooleanExtra("demo", false) == true
-                if (preset > 0 || demo) {
+                if (preset > 0) {
+                    finishPreview()
                     handler.removeCallbacks(minimize)
                     view?.mini = false
-                    if (preset > 0) fraction = preset
+                    fraction = preset
                     layout()
                     save()
-                }
-                if (demo) { clearLine(); view?.testPoses() }
-                intent?.getStringExtra("preview")?.let { key ->
-                    Cue.values().firstOrNull { it.name == key }?.let { say(it, true) }
                 }
                 handler.removeCallbacks(ticker)
                 handler.post(ticker)
@@ -388,7 +434,8 @@ class MahiruOverlayService : Service() {
                             v.mini -> { v.mini = false; layout(area); say(Cue.RESTORE) }
                             hide -> {
                                 handler.removeCallbacks(minimize)
-                                if (CallPause.active || v.testing || !options.getBoolean(Cue.MINI.name, true)) v.mini = true
+                                if (viewTesting()) { finishPreview(); v.mini = true }
+                                else if (CallPause.active || !options.getBoolean(Cue.MINI.name, true)) v.mini = true
                                 else { say(Cue.MINI); handler.postDelayed(minimize, 1200L) }
                             }
                             resize -> fraction = MahiruState.nextSize(initial.toFloat() / base())
@@ -411,6 +458,7 @@ class MahiruOverlayService : Service() {
     }
 
     private fun teardown() {
+        finishPreview()
         handler.removeCallbacks(minimize)
         clearLine()
         caption.hide(true)

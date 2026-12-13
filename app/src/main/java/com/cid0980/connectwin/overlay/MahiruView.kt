@@ -32,43 +32,10 @@ class MahiruView(context: Context) : android.view.View(context) {
     private val avatar = ContextCompat.getDrawable(context, R.drawable.mahiru_avatar)
     private val dp = resources.displayMetrics.density
     var sizePercent: Int? = null
-    private var pose: String? = null
-    val testing get() = pose != null
     private val art = ReactionArt(resources)
     var mouth = 0
     var reaction: MahiruSpeech.Cue? = null
         set(value) { field = value; invalidate() }
-    private var demoIndex = 0
-    private val advance = object : Runnable {
-        override fun run() {
-            pose = MahiruState.preview(demoIndex * 2000L)
-            keepScreenOn = pose != null
-            if (pose != null) {
-                demoIndex++
-                postDelayed(this, 2000L)
-            }
-            postInvalidateOnAnimation()
-        }
-    }
-
-    fun endTest() {
-        removeCallbacks(advance)
-        keepScreenOn = false
-        pose = null
-    }
-
-    fun testPoses() {
-        removeCallbacks(advance)
-        demoIndex = 0
-        advance.run()
-    }
-
-    override fun onDetachedFromWindow() {
-        removeCallbacks(advance)
-        keepScreenOn = false
-        super.onDetachedFromWindow()
-    }
-
     // ------------------------------------------------------------------ tick
     /** Called by the service every MahiruState.TICK_MS. */
     fun tick() {
@@ -104,15 +71,15 @@ class MahiruView(context: Context) : android.view.View(context) {
         canvas.save()
         canvas.translate(0f, height - scale * MahiruState.CANVAS_H)
         canvas.scale(scale, scale)
-        val active = pose ?: MahiruState.frameFor(mode, now, lastEventTs)
-        val cue = (if (pose == null) reaction else null) ?: when (active) {
+        val active = MahiruState.frameFor(mode, now, lastEventTs)
+        val cue = reaction ?: when (active) {
             "error" -> Cue.ERROR
             "sleepy" -> Cue.SLEEP
             else -> null
         }
         val typing = active == "busy_a" || active == "busy_b" ||
-            (pose == null && mode in typingModes)
-        if (art.draw(canvas, cue, if (pose == null) mouth else 0, typing, pose == "idle_blink")) {
+            mode in typingModes
+        if (art.draw(canvas, cue, mouth, typing, false)) {
             postInvalidateDelayed(30)
         }
         if (reaction == null && (active.startsWith("busy") || active == "error" || active == "sleepy")) {
@@ -121,7 +88,7 @@ class MahiruView(context: Context) : android.view.View(context) {
                 "busy_b" -> ">> _"
                 "error" -> "!"
                 "sleepy" -> "Zzz"
-                else -> if (pose == null) "..." else "Ready"
+                else -> "..."
             }
             textPaint.textSize = 22f
             textPaint.typeface = Typeface.MONOSPACE
@@ -150,35 +117,22 @@ class MahiruView(context: Context) : android.view.View(context) {
             canvas.drawLine(mid + side*8*dp, mid, mid + side*4*dp, mid + dir*4*dp, paint)
         }
         paint.strokeCap = Paint.Cap.BUTT
-        val name = when (pose) {
-            "idle_blink" -> "Blink"
-            "busy_a" -> "Type A"
-            "busy_b" -> "Type B"
-            null -> when (mode) {
-                "idle" -> if (MahiruState.frameFor(mode, System.currentTimeMillis(), lastEventTs) == "sleepy") "Sleepy" else "Idle"
-                "type", "keys" -> "Typing"
-                "screenshot" -> "Screen"
-                "command" -> "Running"
-                "other" -> "Working"
-                else -> mode
-            }
-            else -> pose.orEmpty()
+        val name = when (mode) {
+            "idle" -> if (MahiruState.frameFor(mode, System.currentTimeMillis(), lastEventTs) == "sleepy") "Sleepy" else "Idle"
+            "type", "keys" -> "Typing"
+            "screenshot" -> "Screen"
+            "command" -> "Running"
+            "other" -> "Working"
+            else -> mode
         }
-        val spoken = if (pose == null) reaction?.title else null
+        val spoken = reaction?.title
         val label = sizePercent?.let { "$it%" } ?: spoken ?: name.replaceFirstChar { it.uppercase() }
-        textPaint.color = if (mode == "error" && pose == null) 0xffb42332.toInt() else INK
+        textPaint.color = if (mode == "error" && reaction == null) 0xffb42332.toInt() else INK
         textPaint.typeface = Typeface.DEFAULT_BOLD
         textPaint.textSize = 12 * dp
         val space = (width - 76 * dp).coerceAtLeast(1f)
         textPaint.textSize *= minOf(1f, space / textPaint.measureText(label).coerceAtLeast(1f))
         canvas.drawText(label, (width - textPaint.measureText(label)) / 2,
             mid - (textPaint.ascent() + textPaint.descent()) / 2, textPaint)
-        if (pose != null) {
-            val unit = space / 7
-            for (i in 0..6) {
-                paint.color = if (i < demoIndex) 0xff7853cf.toInt() else 0xffdad4ea.toInt()
-                canvas.drawCircle(38 * dp + (i + 0.5f) * unit, 33 * dp, 1.6f * dp, paint)
-            }
-        }
     }
 }

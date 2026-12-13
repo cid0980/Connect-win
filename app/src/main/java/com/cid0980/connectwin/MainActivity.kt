@@ -78,6 +78,11 @@ class MainActivity : AppCompatActivity() {
         observeState()
     }
 
+    override fun onStop() {
+        MahiruOverlayService.stopPreview()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         refreshPermissionsUi()
@@ -257,6 +262,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         fun select(index: Int) {
+            if (pageIndex == 1 && index != 1) MahiruOverlayService.stopPreview()
             pageIndex = index
             tabs.forEachIndexed { i, tab ->
                 val active = i == index
@@ -397,12 +403,6 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         companionCard.addView(btnMahiru)
-        companionCard.addView(makeButton("Test all 7 poses · 14s", rose, berry, R.drawable.ic_play) {
-            if (OverlayPermission.has(this)) {
-                MahiruOverlayService.start(this, demo = true)
-                btnMahiru.text = "Hide Mahiru"
-            } else OverlayPermission.request(this)
-        })
         companionCard.addView(TextView(this).apply {
             text = "Drag ↔ to resize or tap it to cycle sizes. Tap − to minimize, then tap the avatar to restore."
             setTextColor(ink)
@@ -495,19 +495,53 @@ class MainActivity : AppCompatActivity() {
             background = rounded(paper, 14, border)
             layoutParams = LinearLayout.LayoutParams(fill, wrap).apply { topMargin = dp(12) }
         }
-        voiceCard.addView(picker)
-        voiceCard.addView(makeButton("Preview selected reaction", rose, berry, R.drawable.ic_play) {
-            if (OverlayPermission.has(this)) {
-                MahiruOverlayService.preview(this, cues[picker.selectedItemPosition.coerceAtLeast(0)])
-                btnMahiru.text = "Hide Mahiru"
-            } else OverlayPermission.request(this)
-        })
         voiceCard.addView(TextView(this).apply {
             text = "Mute with bubbles on for text only. Silent mode and Do Not Disturb silence the voice. Call pausing stays on even if reactions are disabled."
             setTextColor(ink)
             textSize = 13f
         })
         companionPage.addView(voiceCard)
+
+        // Only attached to the Mahiru page, not the Bridge dashboard.
+        val previewCard = makeCard()
+        previewCard.addView(heading("Reaction previews", R.drawable.ic_play))
+        val progress = label("", 14f, berry, true).apply {
+            visibility = View.GONE
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        previewCard.addView(progress)
+        val allLabel = "Test all ${cues.size} reactions"
+        val playAll = makeButton(allLabel, berry, surface) {
+            when {
+                MahiruOverlayService.previewProgress.value != null -> MahiruOverlayService.stopPreview()
+                !OverlayPermission.has(this) -> OverlayPermission.request(this)
+                else -> {
+                    MahiruOverlayService.preview(this)
+                    btnMahiru.text = "Hide Mahiru"
+                }
+            }
+        }
+        previewCard.addView(playAll)
+        previewCard.addView(picker)
+        val selected = makeButton("Preview selected reaction", rose, berry, R.drawable.ic_play) {
+            if (OverlayPermission.has(this)) {
+                MahiruOverlayService.preview(this, cues[picker.selectedItemPosition.coerceAtLeast(0)])
+                btnMahiru.text = "Hide Mahiru"
+            } else OverlayPermission.request(this)
+        }
+        previewCard.addView(selected)
+        companionPage.addView(previewCard)
+        lifecycleScope.launch {
+            MahiruOverlayService.previewProgress.collectLatest { session ->
+                val running = session != null
+                progress.text = session?.let { "${it.index + 1}/${it.items.size} · ${it.cue.title}" }.orEmpty()
+                progress.visibility = if (running) View.VISIBLE else View.GONE
+                playAll.text = if (running) "Stop preview" else allLabel
+                selected.isEnabled = !running
+                selected.alpha = if (running) .5f else 1f
+                picker.isEnabled = !running
+            }
+        }
 
         // Local, best-effort monitor; no conversation content is saved or transmitted.
         val arenaCard = makeCard()

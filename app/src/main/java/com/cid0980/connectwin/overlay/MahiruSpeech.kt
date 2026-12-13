@@ -78,6 +78,8 @@ class MahiruSpeech(private val context: Context) {
     }
     private var levels = ""
     private var ready = false
+    // Non-null while preparing or playing; cleared by completion, stop or error.
+    fun pending() = player != null
     fun playing() = ready && player?.isPlaying == true
     fun mouth(): Int {
         val p = player ?: return 0

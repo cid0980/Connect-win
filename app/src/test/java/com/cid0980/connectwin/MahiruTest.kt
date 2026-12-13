@@ -4,6 +4,8 @@ import com.cid0980.connectwin.overlay.MahiruActivity
 import com.cid0980.connectwin.overlay.MahiruState as M
 import org.junit.Assert.*
 import org.junit.Test
+import com.cid0980.connectwin.overlay.PreviewSequence
+import com.cid0980.connectwin.overlay.MahiruSpeech.Cue
 
 class MahiruTest {
     @Test fun resizeUsesDisplayedPixels() {
@@ -24,10 +26,23 @@ class MahiruTest {
         assertEquals("error", M.modeFor(MahiruActivity.state, now + 7999))
         assertEquals("idle", M.modeFor(MahiruActivity.state, now + 8000))
     }
-    @Test fun typingAndPreview() {
+    @Test fun typingFrames() {
         assertEquals(3, (0..9).map { M.frameFor("type", now + it * 110L, now) }.distinct().size)
-        assertEquals(7, (0..6).map { M.preview(it * 2000L) }.distinct().size)
-        assertEquals("error", M.preview(13999))
-        assertNull(M.preview(14000))
+    }
+    @Test fun previewRunsEveryReactionOnceInOrder() {
+        val cues = Cue.values().toList()
+        val steps = generateSequence(PreviewSequence(cues)) { it.next() }.toList()
+        assertEquals(13, steps.size)
+        assertEquals(cues, steps.map { it.cue })
+        assertEquals(Cue.CALL, steps[5].cue)
+        assertNull(steps.last().next())
+        assertTrue(cues.all { it.text.isNotBlank() })
+    }
+    @Test fun singleAndSilentPreview() {
+        val single = PreviewSequence(listOf(Cue.MINI))
+        assertNull(single.next())
+        assertFalse(single.ready(3200, 3200))
+        assertFalse(single.ready(7600, 120))
+        assertTrue(single.ready(7600, 550))
     }
 }

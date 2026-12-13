@@ -82,10 +82,6 @@ object MahiruState {
         else -> 0.32f
     }
 
-    private val poses = listOf("idle", "idle_blink", "busy", "busy_a", "busy_b", "sleepy", "error")
-    fun preview(elapsed: Long): String? = if (elapsed in 0L until 14000L)
-        poses[(elapsed / 2000).toInt()] else null
-
     fun frameFor(mode: String, nowMs: Long, lastEventTs: Long): String = when {
         mode == "error" -> "error"
         mode == "command" || mode == "type" || mode == "keys" ->
