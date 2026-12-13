@@ -8,6 +8,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         BridgeState.init(context)
+        if (BridgeState.stoppedAll(context)) return
         when (action) {
             Intent.ACTION_BOOT_COMPLETED -> {
                 if (BridgeState.isAutoBoot(context)) {

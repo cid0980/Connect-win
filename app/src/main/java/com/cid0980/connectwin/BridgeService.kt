@@ -34,7 +34,21 @@ class BridgeService : Service() {
         private const val CHANNEL_ID = "connect_win_bridge_channel"
         private const val NOTIF_ID = 8765
 
+        fun stopAll(ctx: Context) {
+            BridgeState.setStoppedAll(ctx, true)
+            BridgeState.setWasRunning(ctx, false)
+            BridgeState.captureWanted = false
+            LiveChat.interruptForShutdown()
+            AgentActivity.setAgent("idle", "", SystemClock.elapsedRealtime())
+            com.cid0980.connectwin.overlay.MahiruOverlayService.stopPreview()
+            ctx.stopService(Intent(ctx, com.cid0980.connectwin.overlay.MahiruOverlayService::class.java))
+            ctx.stopService(Intent(ctx, com.cid0980.connectwin.realtime.ScreenCaptureService::class.java))
+            ctx.stopService(Intent(ctx, BridgeService::class.java))
+            BridgeState.update { BridgeSnapshot(tunnelStatus = "Stopped") }
+        }
+
         fun start(ctx: Context) {
+            if (BridgeState.stoppedAll(ctx)) BridgeState.setStoppedAll(ctx, false)
             val i = Intent(ctx, BridgeService::class.java).setAction(ACTION_START)
             ctx.startForegroundService(i)
         }
@@ -78,6 +92,7 @@ class BridgeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (BridgeState.stoppedAll(this)) { stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             ACTION_STOP -> {
                 BridgeState.setWasRunning(this, false)
@@ -143,6 +158,7 @@ class BridgeService : Service() {
     }
 
     private fun refreshNotification() {
+        if (BridgeState.stoppedAll(this)) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIF_ID, buildNotification(BridgeState.snapshot.value.tunnelUrl))
     }

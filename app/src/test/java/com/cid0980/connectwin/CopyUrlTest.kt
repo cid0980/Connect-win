@@ -5,6 +5,13 @@ import org.junit.Test
 
 class CopyUrlTest {
     private val ready = BridgeSnapshot(true, true, "Connected", "https://example.trycloudflare.com")
+    @Test fun visibleCopyStates() {
+        assertEquals("Copy URL · Offline", BridgeSnapshot().copyButtonTitle())
+        assertEquals("Getting URL…",ready.copy(tunnelStatus="Starting").copyButtonTitle())
+        assertEquals("Getting URL…",ready.copy(tunnelStatus="Reconnecting...").copyButtonTitle())
+        assertEquals("Copy URL + Token",ready.copyButtonTitle())
+        assertEquals("Set hostname",ready.copy(tunnelStatus="Connected (Named)",tunnelUrl=null).copyButtonTitle())
+    }
     @Test fun onlyLiveTunnels() {
         assertEquals(ready.tunnelUrl, ready.copyUrl())
         assertNull(ready.copy(running = false).copyUrl())

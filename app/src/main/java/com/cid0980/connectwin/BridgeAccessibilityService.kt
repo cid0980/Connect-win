@@ -116,11 +116,15 @@ class BridgeAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         BridgeState.log("AccessibilityService connected")
-        arenaMonitor.start()
+        monitorEnabled(!BridgeState.stoppedAll(this))
+    }
+
+    fun monitorEnabled(enabled: Boolean) {
+        if (enabled) arenaMonitor.start() else arenaMonitor.stop()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (event == null || BridgeState.stoppedAll(this)) return
         lastUiEventAtMs = android.os.SystemClock.elapsedRealtime()
         invalidateShotCache()
         uiEventLock.lock()

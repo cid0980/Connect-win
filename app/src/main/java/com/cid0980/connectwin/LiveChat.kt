@@ -56,6 +56,8 @@ internal object LiveChat {
             PhoneController.stopBridgeJobs()
         }
     }
+    // Stop queued work without changing an existing user hold or erasing the inbox.
+    @Synchronized fun interruptForShutdown() { interrupt(true); publish() }
     @Synchronized fun hold(stop: Boolean) { box.hold(stop); interrupt(stop); save() }
     @Synchronized fun resume(): Boolean {
         if (!box.resume()) return false

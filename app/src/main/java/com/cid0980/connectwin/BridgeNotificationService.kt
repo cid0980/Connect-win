@@ -57,6 +57,7 @@ class BridgeNotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (BridgeState.stoppedAll(this)) return
         if (sbn == null) return
         if (sbn.packageName == packageName) return
         val parsed = extractItem(sbn)

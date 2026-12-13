@@ -34,8 +34,20 @@ internal fun BridgeSnapshot.copyUrl(): String? {
     return "https://$host"
 }
 
+internal fun BridgeSnapshot.copyButtonTitle(): String = when {
+    !running -> "Copy URL · Offline"
+    copyUrl() != null -> "Copy URL + Token"
+    tunnelStatus.startsWith("Connected (Named)") -> "Set hostname"
+    else -> "Getting URL…"
+}
+
 object BridgeState {
-    const val VERSION = "1.10.0"
+    fun stoppedAll(ctx: Context) = prefs(ctx).getBoolean("stopped_all", false)
+    fun setStoppedAll(ctx: Context, stop: Boolean) {
+        prefs(ctx).edit().putBoolean("stopped_all", stop).apply()
+        BridgeAccessibilityService.instance?.monitorEnabled(!stop)
+    }
+    const val VERSION = "1.10.1"
     const val HTTP_PORT = 8765
     private const val PREFS_NAME = "connect_win_prefs"
     private const val KEY_TOKEN = "bridge_token"

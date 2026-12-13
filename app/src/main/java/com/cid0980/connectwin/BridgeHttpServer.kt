@@ -380,6 +380,7 @@ class BridgeHttpServer(
             return err(Response.Status.UNAUTHORIZED, "invalid X-Bridge-Token")
         }
 
+        if (BridgeState.stoppedAll(context)) return err(Response.Status.SERVICE_UNAVAILABLE, "Services stopped")
         authenticated.set(true)
         try {
             if (path.startsWith("/chat/")) {

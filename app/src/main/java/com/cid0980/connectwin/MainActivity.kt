@@ -349,10 +349,10 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        btnCopy = makeButton("Copy URL + Token", blue, surface, R.drawable.ic_copy) {
+        btnCopy = makeButton("Copy URL · Offline", blue, surface, R.drawable.ic_copy) {
             BridgeService.copyArenaSnippet(this)
         }.apply {
-            visibility = View.GONE
+            isEnabled = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
             }
@@ -379,7 +379,7 @@ class MainActivity : AppCompatActivity() {
         // and a `val` cannot be referenced inside its own initialiser.
         lateinit var btnMahiru: Button
         btnMahiru = makeButton(
-            if (MahiruOverlayService.isRunning) "Hide Mahiru" else "Show Mahiru",
+            if (MahiruOverlayService.isRunning) "Stop Mahiru" else "Show Mahiru",
             berry, surface
         ) {
             if (!OverlayPermission.has(this)) {
@@ -392,7 +392,7 @@ class MainActivity : AppCompatActivity() {
                 btnMahiru.text = "Show Mahiru"
             } else {
                 MahiruOverlayService.start(this)
-                btnMahiru.text = "Hide Mahiru"
+                btnMahiru.text = "Stop Mahiru"
             }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -400,11 +400,22 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         }
+        connCard.addView(makeButton("Stop all services", rose, berry, R.drawable.ic_power) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Stop all services?")
+                .setMessage("Disconnect the bridge and tunnel, stop Mahiru, voice, chat, fast capture and automation, and suspend background monitoring until you start the bridge again. Android permissions and saved chats stay intact.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Stop all") { _, _ ->
+                    BridgeService.stopAll(this)
+                    btnMahiru.text = "Show Mahiru"
+                    Toast.makeText(this, "Services stopped", Toast.LENGTH_SHORT).show()
+                }.show()
+        })
         companionCard.addView(btnMahiru)
         companionCard.addView(makeButton("Open live chat", sky, blue) {
             if (OverlayPermission.has(this)) {
                 MahiruOverlayService.start(this, chat = true)
-                btnMahiru.text = "Hide Mahiru"
+                btnMahiru.text = "Stop Mahiru"
             } else OverlayPermission.request(this)
         })
         companionCard.addView(TextView(this).apply {
@@ -419,7 +430,7 @@ class MainActivity : AppCompatActivity() {
                 addView(makeButton(name, sky, blue) {
                     if (OverlayPermission.has(this@MainActivity)) {
                         MahiruOverlayService.start(this@MainActivity, size = size)
-                        btnMahiru.text = "Hide Mahiru"
+                        btnMahiru.text = "Stop Mahiru"
                     } else OverlayPermission.request(this@MainActivity)
                 }.apply {
                     setPadding(0, dp(8), 0, dp(8))
@@ -521,7 +532,7 @@ class MainActivity : AppCompatActivity() {
                 !OverlayPermission.has(this) -> OverlayPermission.request(this)
                 else -> {
                     MahiruOverlayService.preview(this)
-                    btnMahiru.text = "Hide Mahiru"
+                    btnMahiru.text = "Stop Mahiru"
                 }
             }
         }
@@ -530,7 +541,7 @@ class MainActivity : AppCompatActivity() {
         val selected = makeButton("Preview selected reaction", rose, berry, R.drawable.ic_play) {
             if (OverlayPermission.has(this)) {
                 MahiruOverlayService.preview(this, cues[picker.selectedItemPosition.coerceAtLeast(0)])
-                btnMahiru.text = "Hide Mahiru"
+                btnMahiru.text = "Stop Mahiru"
             } else OverlayPermission.request(this)
         }
         previewCard.addView(selected)
@@ -800,7 +811,14 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             BridgeState.snapshot.collectLatest { snap ->
                 val connected = snap.running && snap.tunnelStatus.startsWith("Connected")
-                btnCopy.visibility = if (snap.copyUrl() != null) View.VISIBLE else View.GONE
+                val ready = snap.copyUrl() != null
+                val title = snap.copyButtonTitle()
+                if (btnCopy.tag != title) {
+                    btnCopy.tag = title
+                    btnCopy.text = title
+                    btnCopy.isEnabled = ready
+                    styleButton(btnCopy, if (ready) blue else sky, if (ready) surface else muted)
+                }
                 val badge = if (connected) "LIVE" else if (snap.running) "STARTING" else "STOPPED"
                 if (tvStatusBadge.tag != badge) {
                     tvStatusBadge.tag = badge
