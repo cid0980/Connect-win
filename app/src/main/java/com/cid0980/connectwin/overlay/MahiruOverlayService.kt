@@ -462,7 +462,7 @@ class MahiruOverlayService : Service() {
                             resize -> fraction = MahiruState.nextSize(initial.toFloat() / base())
                             else -> {
                                 val now = SystemClock.elapsedRealtime()
-                                if (physicalFinger(e) && !gate.injected(now) && now - lastTap >= 4000L && e.y >= 40*dp) {
+                                if (physicalFinger(e) && now - lastTap >= 4000L && e.y >= 40*dp) {
                                     lastTap = now
                                     sleepAt = now + 25_000L
                                     say(Cue.TAP)

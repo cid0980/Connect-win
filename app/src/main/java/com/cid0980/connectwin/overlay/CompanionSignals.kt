@@ -4,7 +4,6 @@ package com.cid0980.connectwin.overlay
 class ReactionGate {
     private var controlAt = -1L
     private var controlUntil = 0L
-    private var ignoreUntil = 0L
     private var nextHint = 0L
     private var recentUntil = 0L
     private var lastHint = -60_000L
@@ -17,8 +16,8 @@ class ReactionGate {
 
     @Synchronized fun gesture(now: Long, duration: Long) {
         val end = now + duration.coerceIn(0L, 60_000L)
-        ignoreUntil = maxOf(ignoreUntil, end + 450L)
-        controlAt = now
+        // Preserve a real finger down queued during a stream of overlapping gestures.
+        if (now >= controlUntil) controlAt = now
         controlUntil = maxOf(controlUntil, end + 4000L)
         action(now, end - now + 6000L)
     }
@@ -46,13 +45,12 @@ class ReactionGate {
             now - completedAt in 0..60_000 && !busy(now)
 
     enum class Hint { WAIT, REPEAT }
-    @Synchronized fun injected(now: Long) = now < ignoreUntil
     @Synchronized fun busy(now: Long) = now < recentUntil
     @Synchronized fun touch(now: Long, ageMs: Long, physicalFinger: Boolean): Hint? {
         // Ignore ambiguous devices and notifications queued behind a busy UI thread.
         if (!physicalFinger || ageMs !in 0L..350L || controlAt < 0L) return null
         val at = now - ageMs
-        if (at < controlAt || now >= controlUntil || injected(at) || at < nextHint) return null
+        if (at < controlAt || now >= controlUntil || at < nextHint) return null
         val repeat = now - lastHint < 30_000L
         lastHint = now
         nextHint = now + if (repeat) 20_000L else 4500L

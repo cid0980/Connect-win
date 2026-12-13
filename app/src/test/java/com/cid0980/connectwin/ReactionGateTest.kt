@@ -38,7 +38,7 @@ class ReactionGateTest {
         assertNull(gate.touch(0, 0, true))
         gate.action(10, 60_000)
         gate.gesture(100, 200)
-        assertNull(gate.touch(420, 0, true))
+        assertNull(gate.touch(420, 0, false))
         assertEquals(ReactionGate.Hint.WAIT, gate.touch(800, 0, true))
         assertNull(gate.touch(999, 0, true))
         gate.gesture(4800, 50)
@@ -76,7 +76,7 @@ class ReactionGateTest {
     @Test fun syntheticDelayedAndUnknownTouchesStayQuiet() {
         val gate = ReactionGate()
         gate.gesture(100, 200)
-        assertNull(gate.touch(900, 200, true)) // occurred inside suppression window
+        assertNull(gate.touch(900, 200, false))
         assertNull(gate.touch(1100, 0, false))
         assertNull(gate.touch(1400, 400, true))
         assertNull(gate.touch(1450, -1, true))
@@ -86,9 +86,11 @@ class ReactionGateTest {
         val gate = ReactionGate()
         gate.gesture(50, 3000)
         gate.gesture(200, 40)
-        assertNull(gate.touch(1400, 0, true))
+        assertNull(gate.touch(205, 0, false))
+        // Real finger at t=180, delivered after a second injected gesture starts.
+        assertEquals(ReactionGate.Hint.WAIT, gate.touch(220, 40, true))
         gate.stop()
         gate.working(3600, 90000)
-        assertNull(gate.touch(4000, 0, true))
+        assertNull(gate.touch(5500, 0, true))
     }
 }
