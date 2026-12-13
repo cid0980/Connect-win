@@ -42,12 +42,8 @@ class MahiruOverlayService : Service() {
         /** True while the overlay view is attached; drives the toggle button. */
         @Volatile var isRunning: Boolean = false
 
-        /** Set by the bridge so the service knows where to poll. */
-        @Volatile var bridgeUrl: String = ""
-        @Volatile var bridgeToken: String = ""
-
-        fun start(ctx: Context) {
-            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW)
+        fun start(ctx: Context, demo: Boolean = false) {
+            val i = Intent(ctx, MahiruOverlayService::class.java).setAction(ACTION_SHOW).putExtra("demo", demo)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
             else ctx.startService(i)
         }
@@ -61,7 +57,9 @@ class MahiruOverlayService : Service() {
     private var view: MahiruView? = null
     private lateinit var params: WindowManager.LayoutParams
     private val handler = Handler(Looper.getMainLooper())
-    private var poller: MahiruStatePoller? = null
+    private val prefs by lazy { getSharedPreferences("mahiru_layout", MODE_PRIVATE) }
+    private var fraction = 0.32f
+    private val dp get() = resources.displayMetrics.density
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -85,7 +83,15 @@ class MahiruOverlayService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            else -> show()
+            else -> {
+                show()
+                if (intent?.getBooleanExtra("demo", false) == true) {
+                    view?.mini = false
+                    layout()
+                    save()
+                    view?.testPoses()
+                }
+            }
         }
         return START_STICKY
     }
@@ -121,12 +127,9 @@ class MahiruOverlayService : Service() {
         if (view != null) return
         startForeground(NOTIF_ID, buildNotification())
 
-        val density = resources.displayMetrics.density
-        val w = (MahiruState.CANVAS_W * density).toInt()
-        val h = (MahiruState.CANVAS_H * density).toInt()
-
+        fraction = prefs.getFloat("width", 0.32f)
         params = WindowManager.LayoutParams(
-            w, h,
+            1, 1,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else
@@ -139,70 +142,84 @@ class MahiruOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 180
+            x = prefs.getInt("x", 24)
+            y = prefs.getInt("y", 180)
         }
-
         val v = MahiruView(this)
-        v.stateProvider = { poller?.snapshot() ?: MahiruState.State() }
-        v.onModeChange = { /* could vibrate / log here */ }
+        v.mini = prefs.getBoolean("mini", false)
+        v.stateProvider = { MahiruActivity.state }
         attachDrag(v)
-        wm.addView(v, params)
         view = v
+        layout()
+        wm.addView(v, params)
         isRunning = true
-
-        poller = MahiruStatePoller(bridgeUrl, bridgeToken).also { it.start() }
         handler.post(ticker)
     }
 
-    /** Drag to move; double-tap opens the bridge dashboard. */
-    private fun attachDrag(v: MahiruView) {
-        var downX = 0f
-        var downY = 0f
-        var startX = 0
-        var startY = 0
-        var lastTap = 0L
+    private fun save() {
+        prefs.edit().putInt("x", params.x).putInt("y", params.y)
+            .putBoolean("mini", view?.mini == true).putFloat("width", fraction).apply()
+    }
 
+    private fun layout() {
+        val v = view ?: return
+        val m = resources.displayMetrics
+        val base = minOf(m.widthPixels, m.heightPixels)
+        val w = if (v.mini) 48 * dp else maxOf(110 * dp, base * fraction)
+        params.width = w.toInt()
+        params.height = if (v.mini) params.width else (36 * dp + w * 204 / 300).toInt()
+        params.x = params.x.coerceIn(0, maxOf(0, m.widthPixels - params.width))
+        params.y = params.y.coerceIn(0, maxOf(0, m.heightPixels - params.height - (48 * dp).toInt()))
+        if (v.isAttachedToWindow) wm.updateViewLayout(v, params)
+        v.invalidate()
+    }
+
+    override fun onConfigurationChanged(config: android.content.res.Configuration) {
+        super.onConfigurationChanged(config)
+        layout()
+    }
+
+    private fun attachDrag(v: MahiruView) {
+        var x = 0f; var y = 0f
+        var left = 0; var top = 0
+        var span = 0f; var initial = 0f
+        var pinch = false; var moved = false
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+        fun distance(e: MotionEvent) = kotlin.math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
         v.setOnTouchListener { _, e ->
-            when (e.action) {
+            when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = e.rawX; downY = e.rawY
-                    startX = params.x; startY = params.y
-                    val now = System.currentTimeMillis()
-                    if (now - lastTap < 300) {
-                        // double tap -> open bridge UI
-                        if (bridgeUrl.isNotBlank()) {
-                            startActivity(
-                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(bridgeUrl))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }
-                    }
-                    lastTap = now
-                    true
+                    x = e.rawX; y = e.rawY; left = params.x; top = params.y
+                    pinch = false; moved = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> if (!v.mini && e.pointerCount == 2) {
+                    pinch = true; span = distance(e).coerceAtLeast(1f); initial = fraction
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val (nx, ny) = MahiruState.clampDrag(
-                        startX + (e.rawX - downX),
-                        startY + (e.rawY - downY),
-                        v.width.toFloat(), v.height.toFloat(),
-                        resources.displayMetrics.widthPixels,
-                        resources.displayMetrics.heightPixels
-                    )
-                    params.x = nx.toInt()
-                    params.y = ny.toInt()
-                    view?.let { wm.updateViewLayout(it, params) }
-                    true
+                    val dx = e.rawX - x; val dy = e.rawY - y
+                    if (pinch && e.pointerCount == 2) {
+                        fraction = (initial * distance(e) / span).coerceIn(0.25f, 0.85f)
+                        layout()
+                    } else if (!pinch && (moved || kotlin.math.hypot(dx, dy) > slop)) {
+                        moved = true
+                        params.x = left + dx.toInt(); params.y = top + dy.toInt()
+                        layout()
+                    }
                 }
-                else -> false
+                MotionEvent.ACTION_UP -> {
+                    if (!pinch && !moved && (v.mini || (e.y < 36 * dp && e.x > v.width - 36 * dp))) {
+                        v.mini = !v.mini
+                        layout()
+                    }
+                    save()
+                }
             }
+            true
         }
     }
 
     private fun teardown() {
         handler.removeCallbacks(ticker)
-        poller?.stop()
-        poller = null
         view?.let {
             try { wm.removeViewImmediate(it) } catch (_: Exception) {}
         }

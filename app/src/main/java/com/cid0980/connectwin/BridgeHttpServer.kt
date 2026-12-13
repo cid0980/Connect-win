@@ -387,7 +387,7 @@ class BridgeHttpServer(
         AgentActivity.observeRequest(path, method.name, SystemClock.elapsedRealtime())
         val t0 = System.currentTimeMillis()
 
-        return try {
+        val response = try {
             val resp = dispatch(session, method, path)
             val ms = System.currentTimeMillis() - t0
             if (path != "/admin/audit") {
@@ -403,6 +403,8 @@ class BridgeHttpServer(
             BridgeState.log("EXC $method $path: ${t.javaClass.simpleName}: ${t.message}")
             err(Response.Status.INTERNAL_ERROR, "${t.javaClass.simpleName}: ${t.message}")
         }
+        com.cid0980.connectwin.overlay.MahiruActivity.record(path, response.status.requestStatus)
+        return response
     }
 
     override fun openWebSocket(handshake: IHTTPSession): WebSocket {
@@ -565,6 +567,9 @@ class BridgeHttpServer(
                     if (request.has("id")) result.put("id", request.get("id"))
                     BridgeState.incrementRequests()
                     BridgeState.log("WS $op")
+                    if (op !in setOf("ping", "capture_status", "touch_state")) {
+                        com.cid0980.connectwin.overlay.MahiruActivity.record("/$op", if (result.optBoolean("ok", true)) 200 else 400)
+                    }
                     sendTextSafe(result.toString())
                 } catch (e: Exception) {
                     sendTextSafe(JSONObject().put("ok", false).put("error", e.message ?: "request failed").toString())

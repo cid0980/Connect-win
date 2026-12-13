@@ -50,9 +50,6 @@ class MahiruView(context: Context) : android.view.View(context) {
     /** Notified whenever the mode changes so the service can log/animate. */
     var onModeChange: ((String) -> Unit)? = null
 
-    /** Bubble body + tail geometry, on the 300x254 design grid. */
-    private val bubbleRect = RectF(6f, 4f, 294f, 46f)
-    private val tailPath = Path()
     private val steamPath = Path()
 
     init {
@@ -61,15 +58,16 @@ class MahiruView(context: Context) : android.view.View(context) {
             val id = resources.getIdentifier("mahiru_$name", "drawable", context.packageName)
             frames[name] = if (id != 0) ContextCompat.getDrawable(context, id) else null
         }
-        buildTail()
     }
 
-    private fun buildTail() {
-        tailPath.reset()
-        tailPath.moveTo(8f, 44f)
-        tailPath.lineTo(22f, 44f)
-        tailPath.lineTo(15f, 51f)
-        tailPath.close()
+    var mini = false
+    private val avatar = ContextCompat.getDrawable(context, R.drawable.mahiru_avatar)
+    private val dp = resources.displayMetrics.density
+    private var demoStart: Long? = null
+    private var pose: String? = null
+    fun testPoses() {
+        demoStart = android.os.SystemClock.uptimeMillis()
+        invalidate()
     }
 
     fun setScreenshot(d: Drawable?, ts: Long) {
@@ -107,24 +105,28 @@ class MahiruView(context: Context) : android.view.View(context) {
         super.onDraw(canvas)
         val now = System.currentTimeMillis()
 
-        // scale the 300x254 design space onto whatever size we were given
-        val sx = width / MahiruState.CANVAS_W
-        val sy = height / MahiruState.CANVAS_H
+        if (mini) {
+            avatar?.setBounds(0, 0, width, height)
+            avatar?.draw(canvas)
+            return
+        }
+        pose = demoStart?.let { MahiruState.preview(android.os.SystemClock.uptimeMillis() - it) }
+        if (pose == null) demoStart = null
+        val scale = width / MahiruState.CANVAS_W
         canvas.save()
-        canvas.scale(sx, sy)
-
+        canvas.translate(0f, height - scale * MahiruState.CANVAS_H)
+        canvas.scale(scale, scale)
         drawScene(canvas, now)
-        drawExtras(canvas, now)
-        drawBubble(canvas)
-
+        if (pose == null) drawExtras(canvas, now)
         canvas.restore()
+        drawBubble(canvas)
     }
 
     private fun drawScene(canvas: Canvas, now: Long) {
-        val want = MahiruState.frameFor(mode, now, lastEventTs)
+        val want = pose ?: MahiruState.frameFor(mode, now, lastEventTs)
         val d = frames[want] ?: frames["idle"]
 
-        val shiver = MahiruState.shiverOffset(mode, now)
+        val shiver = MahiruState.shiverOffset(pose ?: mode, now)
         val top = MahiruState.BAND_H
         if (d != null) {
             d.setBounds(
@@ -144,7 +146,7 @@ class MahiruView(context: Context) : android.view.View(context) {
     /** The procedural extras: Zzz / keys + notes / steam / flash. Ported verbatim. */
     private fun drawExtras(canvas: Canvas, now: Long) {
         val B = MahiruState.BAND_H
-        val t = (now / MahiruState.TICK_MS).toInt()   // the Python's self.t
+        val t = ((now / MahiruState.TICK_MS) % 100000L).toInt()   // the Python's self.t
 
         // Zzz — only once she has actually dozed off (frame == sleepy), never
         // during the 25 s of plain idle before that. Mirrors #ZZZ1.
@@ -211,90 +213,29 @@ class MahiruView(context: Context) : android.view.View(context) {
     }
 
     private fun drawBubble(canvas: Canvas) {
-        // --- layer 1: tail + body fill (the tail is drawn first so the body
-        //     covers its seam, exactly like the Python's bubble tags) -------
-        val edge = if (mode == "error") ERROR_EDGE else BUBBLE_LINE
-
+        val mid = 18f * dp
         paint.color = BUBBLE
-        canvas.drawPath(tailPath, paint)          // fill
-        paint.color = edge
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1f
-        canvas.drawPath(tailPath, paint)          // outline
-        paint.style = Paint.Style.FILL
-
-        paint.color = BUBBLE
-        canvas.drawRoundRect(bubbleRect, 12f, 12f, paint)
-        paint.color = edge
-        paint.style = Paint.Style.STROKE
-        canvas.drawRoundRect(bubbleRect, 12f, 12f, paint)
-        paint.style = Paint.Style.FILL
-
-        // --- layer 2: dot, label, text — always on top (tag_raise) ---------
-        paint.color = MahiruState.statusColor(mode)
-        canvas.drawCircle(20f, 16f, 4f, paint)
-
-        textPaint.color = MahiruState.statusColor(mode)
-        textPaint.textSize = 8f
-        textPaint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        canvas.drawText(bubbleLabel(), 28f, 19f, textPaint)  // Tk (28,16) anchor=w
-        textPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-
+        canvas.drawRoundRect(0f, 0f, width.toFloat(), mid * 2, mid, mid, paint)
+        paint.color = if (pose != null) 0xff8757c6.toInt() else MahiruState.statusColor(mode)
+        canvas.drawCircle(11 * dp, mid, 3 * dp, paint)
         textPaint.color = INK
-        textPaint.textSize = 9f
-        val lines = wrap(bodyText(), 268f)
-        var y = 33f   // Tk (16,26) anchor=nw -> baseline 26 + ascent
-        for (line in lines.take(2)) {
-            canvas.drawText(line, 16f, y, textPaint)
-            y += 11f
+        textPaint.textSize = 11 * dp
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        val label = pose?.replace('_', ' ') ?: when (mode) {
+            "error" -> "Error ${event?.status ?: ""}"
+            "idle" -> if (MahiruState.frameFor(mode, System.currentTimeMillis(), lastEventTs) == "sleepy") "Sleepy" else "Idle"
+            "command" -> "Command"
+            "type" -> "Typing"
+            "other" -> "Working"
+            else -> mode
         }
-    }
-
-    /**
-     * Ported verbatim from `_bubble`:
-     *   idle  -> "Last: <text>  (<ago>)"  or the quiet line if no event yet
-     *   error -> the failing text
-     *   other -> the event text
-     */
-    private fun bodyText(): String {
-        val ev = event
-        return when {
-            mode == "idle" -> {
-                if (ev != null) {
-                    val secs = ((System.currentTimeMillis() - lastEventTs) / 1000).toInt()
-                    "Last: ${ev.text}  (${MahiruState.ago(secs)})"
-                } else "All quiet. I'll show you everything the agent does here."
-            }
-            else -> ev?.text?.ifBlank { null } ?: ""
-        }
-    }
-
-    /** Ported `_bubble` label logic (idle and error differ from the plain KIND_LABEL map). */
-    private fun bubbleLabel(): String {
-        val ev = event
-        return when (mode) {
-            "idle" -> "idle — waiting for the agent"
-            "error" -> "that failed (HTTP ${ev?.status ?: "?"})"
-            else -> MahiruState.KIND_LABEL[mode] ?: "working"
-        }.uppercase()
-    }
-
-    /** Naive wrap on spaces — the Python uses canvas width= so same effect. */
-    private fun wrap(text: String, widthPx: Float): List<String> {
-        if (text.isBlank()) return emptyList()
-        textPaint.textSize = 9f
-        val out = mutableListOf<String>()
-        var line = ""
-        for (word in text.split(' ')) {
-            val candidate = if (line.isEmpty()) word else "$line $word"
-            if (textPaint.measureText(candidate) <= widthPx) {
-                line = candidate
-            } else {
-                if (line.isNotEmpty()) out += line
-                line = word
-            }
-        }
-        if (line.isNotEmpty()) out += line
-        return out
+        canvas.save()
+        canvas.clipRect(0f, 0f, width - 34 * dp, mid * 2)
+        canvas.drawText(label.replaceFirstChar { it.uppercase() }, 18 * dp, mid + 4 * dp, textPaint)
+        canvas.restore()
+        paint.color = 0xffede9fe.toInt()
+        canvas.drawCircle(width - mid, mid, 14 * dp, paint)
+        paint.color = INK
+        canvas.drawRoundRect(width - 24 * dp, mid - dp, width - 12 * dp, mid + dp, dp, dp, paint)
     }
 }

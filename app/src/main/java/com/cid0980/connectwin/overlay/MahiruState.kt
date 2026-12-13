@@ -70,10 +70,14 @@ object MahiruState {
         val events: List<Event> = emptyList(),
     )
 
+    private val poses = listOf("idle", "idle_blink", "busy", "busy_a", "busy_b", "sleepy", "error")
+    fun preview(elapsed: Long): String? = if (elapsed in 0L until 14000L)
+        poses[(elapsed / 2000).toInt()] else null
+
     fun frameFor(mode: String, nowMs: Long, lastEventTs: Long): String = when {
         mode == "error" -> "error"
         mode == "command" || mode == "type" || mode == "keys" ->
-            listOf("busy", "busy_a", "busy_b")[((nowMs / 1000.0 * TYPING_HZ).toInt()) % 3]
+            listOf("busy", "busy_a", "busy_b")[((nowMs / 1000.0 * TYPING_HZ).toLong() % 3).toInt()]
         mode in setOf("screenshot", "click", "files", "window", "browser", "clipboard", "other") -> "busy"
         else -> {
             val quietFor = nowMs - lastEventTs

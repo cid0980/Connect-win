@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
         // and a `val` cannot be referenced inside its own initialiser.
         lateinit var btnMahiru: Button
         btnMahiru = makeButton(
-            if (OverlayPermission.has(this)) "Hide Mahiru" else "Show Mahiru",
+            if (MahiruOverlayService.isRunning) "Hide Mahiru" else "Show Mahiru",
             "#8B5CF6"
         ) {
             if (!OverlayPermission.has(this)) {
@@ -268,9 +268,6 @@ class MainActivity : AppCompatActivity() {
                 MahiruOverlayService.stop(this)
                 btnMahiru.text = "Show Mahiru"
             } else {
-                // point her at this phone's own bridge
-                MahiruOverlayService.bridgeUrl = "http://127.0.0.1:${BridgeState.HTTP_PORT}"
-                MahiruOverlayService.bridgeToken = BridgeState.getOrCreateToken(this)
                 MahiruOverlayService.start(this)
                 btnMahiru.text = "Hide Mahiru"
             }
@@ -281,6 +278,12 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(8) }
         }
         connCard.addView(btnMahiru)
+        connCard.addView(makeButton("Test all 7 poses · 14s", "#C4B5FD") {
+            if (OverlayPermission.has(this)) {
+                MahiruOverlayService.start(this, demo = true)
+                btnMahiru.text = "Hide Mahiru"
+            } else OverlayPermission.request(this)
+        })
         root.addView(connCard)
 
         // Local, best-effort monitor; no conversation content is saved or transmitted.
