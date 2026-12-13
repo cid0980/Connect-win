@@ -164,12 +164,21 @@ class MahiruOverlayService : Service() {
         dismissAt = SystemClock.elapsedRealtime() + 6500L
     }
 
-    private fun reactToTouch() {
+    // Outside events can be synthetic. Never infer a finger just from a busy task.
+    private fun physicalFinger(e: MotionEvent): Boolean {
+        if (e.deviceId <= 0 || e.pointerCount == 0 ||
+            e.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER ||
+            !e.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)) return false
+        val device = e.device ?: return false
+        return !device.isVirtual && device.supportsSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)
+    }
+
+    private fun reactToTouch(e: MotionEvent) {
         if (LiveChat.fullScreen || LiveChat.panelOpen || LiveChat.held) return
         val now = SystemClock.elapsedRealtime()
         if (CallPause.active || lock.isKeyguardLocked || !BridgeState.snapshot.value.running || viewTesting()) return
         if (view?.reaction == Cue.WAIT && speech.playing()) return
-        when (gate.touch(now)) {
+        when (gate.touch(now, SystemClock.uptimeMillis() - e.eventTime, physicalFinger(e))) {
             ReactionGate.Hint.WAIT -> say(Cue.WAIT)
             ReactionGate.Hint.REPEAT -> say(Cue.REPEAT)
             null -> Unit
@@ -413,7 +422,7 @@ class MahiruOverlayService : Service() {
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 // Single outside-down notification only. Never consume the user's touch.
-                MotionEvent.ACTION_OUTSIDE -> { reactToTouch(); return@setOnTouchListener false }
+                MotionEvent.ACTION_OUTSIDE -> { reactToTouch(e); return@setOnTouchListener false }
                 MotionEvent.ACTION_DOWN -> {
                     area = bounds()
                     x = e.rawX; y = e.rawY; left = params.x; top = params.y
@@ -453,7 +462,7 @@ class MahiruOverlayService : Service() {
                             resize -> fraction = MahiruState.nextSize(initial.toFloat() / base())
                             else -> {
                                 val now = SystemClock.elapsedRealtime()
-                                if (!gate.injected(now) && now - lastTap >= 4000L && e.y >= 40*dp) {
+                                if (physicalFinger(e) && !gate.injected(now) && now - lastTap >= 4000L && e.y >= 40*dp) {
                                     lastTap = now
                                     sleepAt = now + 25_000L
                                     say(Cue.TAP)

@@ -47,7 +47,7 @@ object BridgeState {
         prefs(ctx).edit().putBoolean("stopped_all", stop).apply()
         BridgeAccessibilityService.instance?.monitorEnabled(!stop)
     }
-    const val VERSION = "1.11.0"
+    val VERSION: String = BuildConfig.VERSION_NAME
     const val HTTP_PORT = 8765
     private const val PREFS_NAME = "connect_win_prefs"
     private const val KEY_TOKEN = "bridge_token"

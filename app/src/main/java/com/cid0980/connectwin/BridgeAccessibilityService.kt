@@ -368,6 +368,9 @@ class BridgeAccessibilityService : AccessibilityService() {
         var hops = 0
         while (cur != null && hops < 6) {
             val canAct = if (longClick) cur.isLongClickable else cur.isClickable
+            if (canAct) com.cid0980.connectwin.overlay.CompanionSignals.gate.gesture(
+                android.os.SystemClock.elapsedRealtime(), if (longClick) 600L else 0L
+            )
             if (canAct && cur.performAction(action)) {
                 return true
             }
@@ -456,6 +459,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
 
         val raw = chosen.rawNode
+        com.cid0980.connectwin.overlay.CompanionSignals.gate.gesture(android.os.SystemClock.elapsedRealtime(), 100L)
         if (!raw.isFocused) {
             raw.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             raw.performAction(AccessibilityNodeInfo.ACTION_CLICK)

@@ -35,16 +35,17 @@ class ReactionGateTest {
     }
     @Test fun ignoresBridgeGesturesAndLimitsRepeatedHints() {
         val gate = ReactionGate()
-        assertNull(gate.touch(0))
+        assertNull(gate.touch(0, 0, true))
         gate.action(10, 60_000)
         gate.gesture(100, 200)
-        assertNull(gate.touch(420))
-        assertEquals(ReactionGate.Hint.WAIT, gate.touch(600))
-        assertNull(gate.touch(999))
-        assertEquals(ReactionGate.Hint.REPEAT, gate.touch(5600))
-        assertNull(gate.touch(14000))
+        assertNull(gate.touch(420, 0, true))
+        assertEquals(ReactionGate.Hint.WAIT, gate.touch(800, 0, true))
+        assertNull(gate.touch(999, 0, true))
+        gate.gesture(4800, 50)
+        assertEquals(ReactionGate.Hint.REPEAT, gate.touch(5600, 0, true))
+        assertNull(gate.touch(14000, 0, true))
         gate.stop()
-        assertNull(gate.touch(34000))
+        assertNull(gate.touch(34000, 0, true))
         assertEquals(-1L, gate.completedAt)
     }
     @Test fun freshWorkAndExplicitCompletionOnly() {
@@ -52,14 +53,42 @@ class ReactionGateTest {
         gate.working(100, 6000)
         gate.action(300)
         assertEquals(100L, gate.startedAt)
-        assertNull(gate.touch(7100))
+        assertNull(gate.touch(7100, 0, true))
         assertEquals(-1L, gate.completedAt)
         gate.done(7200)
         gate.done(7300)
         assertEquals(7200L, gate.completedAt)
         gate.working(8000, 6000)
-        assertEquals(ReactionGate.Hint.WAIT, gate.touch(8100))
+        assertNull(gate.touch(8100, 0, true))
         gate.done(8200)
         assertEquals(8200L, gate.completedAt)
+    }
+    @Test fun backgroundActivityNeverArmsHints() {
+        val gate = ReactionGate()
+        gate.working(1, 90000)
+        gate.action(300)
+        assertTrue(gate.busy(900))
+        assertNull(gate.touch(900, 0, true))
+        gate.gesture(1000, 100)
+        gate.working(5000, 90000)
+        assertNull(gate.touch(5200, 0, true))
+    }
+    @Test fun syntheticDelayedAndUnknownTouchesStayQuiet() {
+        val gate = ReactionGate()
+        gate.gesture(100, 200)
+        assertNull(gate.touch(900, 200, true)) // occurred inside suppression window
+        assertNull(gate.touch(1100, 0, false))
+        assertNull(gate.touch(1400, 400, true))
+        assertNull(gate.touch(1450, -1, true))
+        assertEquals(ReactionGate.Hint.WAIT, gate.touch(1500, 10, true))
+    }
+    @Test fun overlappingGesturesAndStop() {
+        val gate = ReactionGate()
+        gate.gesture(50, 3000)
+        gate.gesture(200, 40)
+        assertNull(gate.touch(1400, 0, true))
+        gate.stop()
+        gate.working(3600, 90000)
+        assertNull(gate.touch(4000, 0, true))
     }
 }
